@@ -23,6 +23,7 @@ const { studentGpa, calculateGpa } = require('../utils/gpa');
 const { hasUnpaidFees, admitCardBlockedMessage } = require('../utils/fees');
 const { getLecturerScope, studentInLecturerScope } = require('../utils/lecturerScope');
 const { getDepartmentIdForUser } = require('../utils/scopes');
+const { toISODate } = require('../utils/dates');
 
 const router = express.Router();
 router.use(authenticate);
@@ -251,7 +252,7 @@ router.get('/exams/:examId/schedule/export', requireRole('super_admin', 'exam_of
       title: 'Examination Schedule', subtitle: `Examination #${req.params.examId}`,
       filename: 'examination-schedule.pdf',
       headers: ['Date', 'Time', 'Subject', 'Title', 'Room'],
-      rows: rows.map((r) => [String(r.exam_date).slice(0, 10), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || '—']),
+      rows: rows.map((r) => [toISODate(r.exam_date), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || '—']),
     });
     return sendXlsx(res, 'schedule.xlsx', 'Schedule', ['Date', 'Start', 'End', 'Subject Code', 'Subject', 'Room'],
       rows.map((r) => [r.exam_date, r.start_time, r.end_time, r.code, r.title, r.room]));
@@ -365,7 +366,7 @@ router.get('/financial/export', FINANCE_EXPORTS, async (req, res, next) => {
       doc.moveDown(0.5).fontSize(12).font('Helvetica-Bold').fillColor('#0f172a')
         .text(`Recent payments${payments.length === 200 ? ' (latest 200)' : ''}`);
       renderPdfTable(doc, ['Receipt', 'Date', 'Student', 'Fee type', 'Method', 'Amount (AFN)'],
-        payments.map((r) => [r.receipt_no, String(r.payment_date).slice(0, 10), `${r.student_name} (${r.student_no})`, r.fee_type_name, r.payment_method, fmtAfn(r.amount)]));
+        payments.map((r) => [r.receipt_no, toISODate(r.payment_date), `${r.student_name} (${r.student_no})`, r.fee_type_name, r.payment_method, fmtAfn(r.amount)]));
       finishPdf(doc);
       return;
     }
@@ -458,7 +459,7 @@ router.get('/admit-card/:studentId', param('studentId').isInt(), validate, async
     doc.moveDown(0.5).fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('Examination schedule');
     if (rows.length) {
       renderPdfTable(doc, ['Date', 'Time', 'Subject', 'Title', 'Room', 'Seat'],
-        rows.map((r) => [String(r.exam_date).slice(0, 10), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || 'Room TBA', r.seat || 'Not assigned']));
+        rows.map((r) => [toISODate(r.exam_date), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || 'Room TBA', r.seat || 'Not assigned']));
     } else {
       doc.moveDown(0.5).fontSize(10).fillColor('#475569').text('No scheduled subjects found for this exam.');
     }

@@ -129,7 +129,7 @@ async function findInvigilatorConflict({ lecturerId, userId }, examDate, startTi
 }
 
 function roomConflictMessage(c) {
-  return `Room ${c.room_name} is already booked for ${c.exam_title} (${c.subject_code}) on ${String(c.exam_date).slice(0, 10)} ${String(c.start_time).slice(0, 5)}–${String(c.end_time).slice(0, 5)}`;
+  return `Room ${c.room_name} is already booked for ${c.exam_title} (${c.subject_code}) on ${toISODate(c.exam_date)} ${String(c.start_time).slice(0, 5)}–${String(c.end_time).slice(0, 5)}`;
 }
 
 function studentConflictMessage(conflicts) {
@@ -140,7 +140,7 @@ function studentConflictMessage(conflicts) {
 }
 
 function invigilatorConflictMessage(c) {
-  return `Invigilator is already assigned to ${c.exam_title} (${c.subject_code}) on ${String(c.exam_date).slice(0, 10)} ${String(c.start_time).slice(0, 5)}–${String(c.end_time).slice(0, 5)}`;
+  return `Invigilator is already assigned to ${c.exam_title} (${c.subject_code}) on ${toISODate(c.exam_date)} ${String(c.start_time).slice(0, 5)}–${String(c.end_time).slice(0, 5)}`;
 }
 
 // ---- Attendance eligibility (user rule, 2026-11-30) ------------------------
@@ -164,6 +164,7 @@ function invigilatorConflictMessage(c) {
 // (present*100 < 75*total) so 75% exactly passes and float rounding
 // cannot fail a student on the boundary.
 const { MIN_ATTENDANCE_PCT, attendancePct, isEligible } = require('../utils/attendance');
+const { toISODate } = require('../utils/dates');
 
 async function findAttendanceBlocks(examId, studentIds) {
   if (!studentIds.length) return [];
@@ -505,7 +506,7 @@ router.put('/:examId/schedules/:scheduleId', MANAGE_OR_LECTURER,
           return res.status(403).json({ success: false, error: 'Schedule is not for one of your assigned subjects' });
         }
       }
-      const examDate = req.body.exam_date || String(schedule.exam_date).slice(0, 10);
+      const examDate = req.body.exam_date || toISODate(schedule.exam_date);
       const startTime = req.body.start_time || String(schedule.start_time).slice(0, 5);
       const endTime = req.body.end_time || String(schedule.end_time).slice(0, 5);
       if (endTime <= startTime) {
@@ -584,7 +585,7 @@ router.post('/schedules/:scheduleId/allocate', MANAGE, param('scheduleId').isInt
       if (req.body.seat_capacity > room.rows[0].capacity) {
         return res.status(400).json({ success: false, error: `seat_capacity (${req.body.seat_capacity}) exceeds room capacity (${room.rows[0].capacity})` });
       }
-      const examDate = String(schedule.exam_date).slice(0, 10);
+      const examDate = toISODate(schedule.exam_date);
       const startTime = String(schedule.start_time).slice(0, 5);
       const endTime = String(schedule.end_time).slice(0, 5);
       const roomConflict = await findRoomConflict(req.body.room_id, examDate, startTime, endTime, schedule.id);
@@ -731,7 +732,7 @@ router.post('/:id/registrations', MANAGE_OR_LECTURER, param('id').isInt(),
         'SELECT exam_date, start_time, end_time FROM exam_schedules WHERE exam_id = $1', [req.params.id]);
       for (const s of examSchedules.rows) {
         const conflicts = await findStudentConflicts(
-          [req.body.student_id], String(s.exam_date).slice(0, 10),
+          [req.body.student_id], toISODate(s.exam_date),
           String(s.start_time).slice(0, 5), String(s.end_time).slice(0, 5), null);
         if (conflicts.length) {
           return res.status(400).json({ success: false, error: studentConflictMessage(conflicts), conflicts });
@@ -927,7 +928,7 @@ router.post('/schedules/:scheduleId/invigilators', MANAGE, param('scheduleId').i
       // (c) Invigilator conflict: overlapping session on the same date.
       const conflict = await findInvigilatorConflict(
         { lecturerId: lecturerId ?? null, userId: userId ?? null },
-        String(schedule.exam_date).slice(0, 10),
+        toISODate(schedule.exam_date),
         String(schedule.start_time).slice(0, 5), String(schedule.end_time).slice(0, 5),
         schedule.id);
       if (conflict) {

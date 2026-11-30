@@ -59,6 +59,7 @@ const { query, withTransaction } = require('../config/db');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { validate, pagination, paginatedResponse } = require('../middleware/validate');
 const { logAudit } = require('../utils/audit');
+const { toISODate } = require('../utils/dates');
 
 const router = express.Router();
 
@@ -538,7 +539,7 @@ router.get('/invoice/:feeId', param('feeId').isInt({ min: 1 }), validate,
       if (Number(fee.discount_amount || 0) > 0) doc.text(`Scholarship discount: ${Number(fee.discount_amount).toLocaleString('en-US', { maximumFractionDigits: 2 })} AFN`);
       doc.text(`Amount paid: ${Number(fee.amount_paid).toLocaleString('en-US', { maximumFractionDigits: 2 })} AFN`);
       doc.text(`Balance outstanding: ${Number(fee.balance).toLocaleString('en-US', { maximumFractionDigits: 2 })} AFN`);
-      doc.text(`Due date: ${fee.due_date ? String(fee.due_date).slice(0, 10) : '—'}`).moveDown();
+      doc.text(`Due date: ${fee.due_date ? toISODate(fee.due_date) : '—'}`).moveDown();
       doc.fontSize(12).text('Payments received').fontSize(10);
       if (!pays.rows.length) doc.text('No payments recorded yet.');
       for (const p of pays.rows) {
