@@ -174,6 +174,22 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+psql "%DATABASE_URL%" -v ON_ERROR_STOP=1 -f "%~dp0database\migrations\013_class_attendance.sql"
+if errorlevel 1 (
+  echo.
+  echo Class attendance migration failed. Read the error above, then double-click
+  echo run.bat again.
+  pause
+  exit /b 1
+)
+psql "%DATABASE_URL%" -v ON_ERROR_STOP=1 -f "%~dp0database\migrations\014_marks_hod_verified.sql"
+if errorlevel 1 (
+  echo.
+  echo HoD verification migration failed. Read the error above, then double-click
+  echo run.bat again.
+  pause
+  exit /b 1
+)
 
 if not exist "%~dp0backend\node_modules" (
   echo Installing backend packages (first time only, needs internet)...

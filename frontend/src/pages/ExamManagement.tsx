@@ -186,29 +186,41 @@ export default function ExamManagement() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Forms: single registration / bulk registration.
-  const [regStudentId, setRegStudentId] = useState('');
-  // Fees-due warning for the picked student (warn, do NOT block):
+  // Forms: multi-select registration / bulk registration.
+  // The picker is a checkbox list: several students can be picked at
+  // once and registered together (POST /registrations/bulk with an
+  // explicit student_ids list). The old single <select> only allowed
+  // one student at a time (user request 2026-11-30).
+  const [regSelected, setRegSelected] = useState<string[]>([]);
+  // Fees-due warnings for the picked students (warn, do NOT block):
   // standard practice withholds the admit card until fees are cleared,
-  // but Alfalah's exact policy is unconfirmed. null = not loaded or
-  // not visible to this role — GET /api/fees/student/:id admits only
-  // super_admin / exam_officer / finance, so a lecturer gets a 403
-  // here and simply sees no warning, never an error banner.
-  const [regDues, setRegDues] = useState<{ outstanding: number; lines: Array<{ fee_type_name: string; balance: number }> } | null>(null);
+  // but Alfalah's exact policy is unconfirmed. One entry per picked
+  // student with an outstanding balance; empty = none. GET
+  // /api/fees/student/:id admits only super_admin / exam_officer /
+  // finance, so a lecturer gets a 403 here and simply sees no
+  // warning, never an error banner.
+  const [regDues, setRegDues] = useState<Array<{ name: string; outstanding: number; lines: Array<{ fee_type_name: string; balance: number }> }>>([]);
   useEffect(() => {
-    setRegDues(null);
-    if (!regStudentId) return;
+    setRegDues([]);
+    if (!regSelected.length) return;
     let cancelled = false;
-    feesApi.byStudent(regStudentId)
-      .then(({ data }) => {
-        if (cancelled) return;
-        const lines = (data.data.fees ?? []).filter((f) => Number(f.balance) > 0)
-          .map((f) => ({ fee_type_name: f.fee_type_name, balance: Number(f.balance) }));
-        setRegDues({ outstanding: Number(data.data.totals?.outstanding ?? 0), lines });
-      })
-      .catch(() => { if (!cancelled) setRegDues(null); });
+    (async () => {
+      const out: typeof regDues = [];
+      await Promise.all(regSelected.map(async (id) => {
+        const s = students.find((x) => x.id === id);
+        try {
+          const { data } = await feesApi.byStudent(id);
+          const outstanding = Number(data.data.totals?.outstanding ?? 0);
+          if (outstanding <= 0) return;
+          const lines = (data.data.fees ?? []).filter((f) => Number(f.balance) > 0)
+            .map((f) => ({ fee_type_name: f.fee_type_name, balance: Number(f.balance) }));
+          out.push({ name: s ? `${s.fullName} (${s.studentNo})` : id, outstanding, lines });
+        } catch { /* no warning for this student */ }
+      }));
+      if (!cancelled) setRegDues(out);
+    })();
     return () => { cancelled = true; };
-  }, [regStudentId]);
+  }, [regSelected, students]);
   const [bulkDept, setBulkDept] = useState('');
   // Cohort defaults (user decision 2026-11-30): Admission year defaults
   // to the current year and Semester to 1 when the page loads; both
@@ -413,47 +425,75 @@ export default function ExamManagement() {
             <h2 className="font-bold">Registration — {exam.title}</h2>
             <p className="text-sm text-slate-500">
               Only active students enrolled in a subject scheduled in this exam can be registered. Students whose other exams overlap this one are refused or skipped.
-              Eligibility: at least 75% attendance in each subject — a student below 75% is refused here (single) or skipped (cohort), with the subject and percentage shown.
+              Eligibility: at least 75% attendance in each subject — a student below 75% is skipped, with the subject and percentage shown.
               Unpaid fees do not block registration, but the admit card is normally withheld until fees are cleared — check the dues warning under the student picker.
               {!canFile && ' As Examination Controller you can view registrations and cancel them, but registering students is for the Examination Officer and lecturers.'}
             </p>
             {canFile && (
-            <div className="mt-3 flex flex-wrap items-end gap-3">
-              <label className="text-sm font-medium">Register one student
-                <select
-                  value={regStudentId}
-                  onChange={(e) => setRegStudentId(e.target.value)}
-                  className="mt-1 block w-72 max-w-full rounded-lg border px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+            <div className="mt-3">
+              <p className="text-sm font-medium">Register students — tick as many as you need, then register them together</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setRegSelected(students.map((s) => s.id))}
+                  className="rounded-lg border px-3 py-1 text-sm dark:border-slate-600"
                 >
-                  <option value="">Choose a student…</option>
+                  Select all ({students.length})
+                </button>
+                <button
+                  onClick={() => setRegSelected([])}
+                  disabled={!regSelected.length}
+                  className="rounded-lg border px-3 py-1 text-sm disabled:opacity-50 dark:border-slate-600"
+                >
+                  Clear
+                </button>
+                <span className="text-sm text-slate-500">{regSelected.length} selected</span>
+              </div>
+              {students.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-500">No students are enrolled in a subject scheduled in this exam yet, so there is nobody to register.</p>
+              ) : (
+                <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border dark:border-slate-600">
                   {students.map((s) => (
-                    <option key={s.id} value={s.id}>{s.fullName} ({s.studentNo})</option>
+                    <label key={s.id} className="flex cursor-pointer items-center gap-2 border-b px-3 py-2 text-sm last:border-b-0 dark:border-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={regSelected.includes(s.id)}
+                        onChange={(e) => setRegSelected((prev) => (e.target.checked ? [...prev, s.id] : prev.filter((x) => x !== s.id)))}
+                      />
+                      {s.fullName} ({s.studentNo})
+                    </label>
                   ))}
-                </select>
-              </label>
+                </div>
+              )}
               <button
-                disabled={!regStudentId}
+                disabled={!regSelected.length}
                 onClick={() => run(
                   async () => {
-                    await apiFetch(`/exams/${examId}/registrations`, {
+                    const r = await apiFetch<BulkResult>(`/exams/${examId}/registrations/bulk`, {
                       method: 'POST',
-                      body: JSON.stringify({ student_id: Number(regStudentId) }),
+                      body: JSON.stringify({ student_ids: regSelected.map(Number) }),
                     });
-                    return 'Student registered.';
+                    const attendancePart = (r.skipped_attendance ?? 0) > 0
+                      ? `, ${r.skipped_attendance} skipped (below 75% attendance): ${(r.attendance_blocked ?? []).map((b) => `${b.full_name} (${b.student_no}) — ${b.subject_code} ${b.percentage}%`).join('; ')}`
+                      : '';
+                    return `Registration done: ${r.registered} registered, ${r.already_registered} already registered, ${r.skipped_conflict} skipped (overlapping exam)${attendancePart}, of ${r.total_candidates} eligible.`;
                   },
-                  async () => { setRegStudentId(''); await loadRegistrations(examId); },
+                  async () => { setRegSelected([]); await loadRegistrations(examId); },
                 )}
-                className="rounded-lg bg-navy-900 px-3 py-2 text-sm text-white disabled:opacity-50"
+                className="mt-2 rounded-lg bg-navy-900 px-3 py-2 text-sm text-white disabled:opacity-50"
               >
-                Register
+                Register selected ({regSelected.length})
               </button>
             </div>
             )}
-            {regDues && regDues.outstanding > 0 && (
+            {regDues.length > 0 && (
               <div role="alert" className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
-                <span className="font-semibold">Fees due: {formatAfn(regDues.outstanding)}</span>
-                {' '}({regDues.lines.map((l) => `${l.fee_type_name} ${formatAfn(l.balance)}`).join('; ')}) — this student&apos;s
-                admit card is normally withheld until fees are cleared. Registration is not blocked.
+                {regDues.map((d) => (
+                  <p key={d.name}>
+                    <span className="font-semibold">{d.name} — fees due: {formatAfn(d.outstanding)}</span>
+                    {' '}({d.lines.map((l) => `${l.fee_type_name} ${formatAfn(l.balance)}`).join('; ')}) — this student&apos;s
+                    admit card is normally withheld until fees are cleared. Registration is not blocked.
+                  </p>
+                ))}
               </div>
             )}
             {canFile && (
