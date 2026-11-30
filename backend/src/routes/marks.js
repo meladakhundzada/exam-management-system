@@ -1,6 +1,9 @@
 // Marks entry & approval.
-// Status flow: draft → submitted (lecturer) → approved | rejected (officer).
-// Only approved marks can be turned into results (see results.js).
+// Status flow: draft → submitted (lecturer) → hod_verified (Department
+// Head) → approved | rejected (officer/controller). Only approved marks
+// can be turned into results (see results.js).
+// Supplementary (resit) marks are capped at the pass mark, 50% of the
+// exam total (grade E) — user's decision, 2026-11-30; see utils/resit.js.
 // Lecturers may only enter marks for subjects assigned to them (lecturer_id
 // on subjects); the check below enforces that at the API layer.
 const express = require('express');
@@ -10,7 +13,10 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { validate, pagination, paginatedResponse } = require('../middleware/validate');
 const { logAudit } = require('../utils/audit');
 const { getGradeScale, gradeForMarks, studentGpa } = require('../utils/gpa');
+const { capObtainedMarks, isSupplementaryExamType } = require('../utils/resit');
+const { canVerify, canApprove, canReject, isLockedForEntry, canVerifyDepartment } = require('../utils/marksWorkflow');
 const { getLecturerScope, lecturerSubjectSql, lecturerOwnsSubject: lecturerOwnsSubjectId } = require('../utils/lecturerScope');
+const { getDepartmentIdForUser } = require('../utils/scopes');
 
 const router = express.Router();
 router.use(authenticate);
@@ -31,17 +37,29 @@ async function recordHistory(queryFn, { markId, changedBy, oldValue, newValue, r
 }
 
 // Locked-mark rule: an approved mark can never be overwritten by the entry
-// upserts, and a submitted mark is locked until an officer rejects it back.
-// Returns an error string when the existing row blocks the change, else null.
+// upserts, and a submitted or HoD-verified mark is locked until an officer
+// rejects it back. Returns an error string when the existing row blocks the
+// change, else null.
 function lockedMarkError(existing) {
   if (!existing) return null;
   if (existing.status === 'approved') {
     return 'This mark is approved and locked. Request a correction (POST /api/marks/:id/corrections) instead of re-entering it.';
   }
-  if (existing.status === 'submitted') {
+  if (existing.status === 'hod_verified') {
+    return 'This mark has been verified by the Department Head. Ask an Examination Officer to reject it back before changing it.';
+  }
+  if (isLockedForEntry(existing.status)) {
     return 'This mark has been submitted for approval. Ask an Examination Officer to reject it back before changing it.';
   }
   return null;
+}
+
+// Exam type for an exam id ('midterm' | 'final' | 'quiz' |
+// 'supplementary' | 'entry'), or null when the exam does not exist.
+// Used only to decide the supplementary mark cap.
+async function getExamType(examId) {
+  const { rows } = await query('SELECT exam_type FROM examinations WHERE id = $1', [examId]);
+  return rows[0]?.exam_type ?? null;
 }
 
 async function lecturerOwnsSubject(req, res, next) {
@@ -73,6 +91,18 @@ router.get('/', async (req, res, next) => {
       const scope = await getLecturerScope(req.user.id);
       params.push(scope?.lecturerId ?? -1);
       where.push(lecturerSubjectSql('m.subject_id', params.length));
+    }
+    if (req.user.role === 'department_head') {
+      // Department heads see marks only for subjects of their own
+      // department. No linked department → empty list.
+      const deptId = await getDepartmentIdForUser(req.user.id);
+      params.push(deptId ?? -1);
+      where.push(`m.subject_id IN (SELECT id FROM subjects WHERE department_id = $${params.length})`);
+    }
+    if (req.user.role === 'finance' || req.user.role === 'invigilator') {
+      // Neither role has a marks remit (no Marks page for either):
+      // 403, not a filtered list.
+      return res.status(403).json({ success: false, error: 'This role cannot view marks' });
     }
     if (req.user.role === 'student') {
       // Students must never see marks here: this endpoint returns drafts,
@@ -107,8 +137,10 @@ router.get('/', async (req, res, next) => {
 // marks for. student_pk is the internal students.id (what /bulk needs);
 // student_no is the public student number (e.g. 001) shown in the UI.
 // Staff + the subject's own lecturer only: a lecturer may not pull the
-// roster (names + existing marks) for another lecturer's subject.
-router.get('/roster', requireRole('super_admin', 'exam_officer', 'lecturer'), async (req, res, next) => {
+// roster (names + existing marks) for another lecturer's subject. A
+// Department Head may pull it only for subjects of their own department —
+// they need the roster to verify submitted marks.
+router.get('/roster', requireRole('super_admin', 'exam_officer', 'lecturer', 'department_head'), async (req, res, next) => {
   try {
     const { exam_id, subject_id } = req.query;
     if (!exam_id || !subject_id) {
@@ -118,6 +150,13 @@ router.get('/roster', requireRole('super_admin', 'exam_officer', 'lecturer'), as
       const scope = await getLecturerScope(req.user.id);
       if (!scope || !(await lecturerOwnsSubjectId(scope.lecturerId, subject_id))) {
         return res.status(403).json({ success: false, error: 'You can only view rosters for your own subjects' });
+      }
+    }
+    if (req.user.role === 'department_head') {
+      const deptId = await getDepartmentIdForUser(req.user.id);
+      const subject = await query('SELECT department_id FROM subjects WHERE id = $1', [subject_id]);
+      if (!canVerifyDepartment(deptId, subject.rows[0]?.department_id)) {
+        return res.status(403).json({ success: false, error: 'You can only view rosters for subjects in your department' });
       }
     }
     const { rows } = await query(
@@ -156,6 +195,11 @@ router.post('/', requireRole('super_admin', 'exam_officer', 'lecturer'), lecture
           error: `Obtained marks (${b.obtained_marks}) exceed the maximum for this exam (${total}).`,
         });
       }
+      // Supplementary (resit) cap: a resit pass is capped at 50% of the
+      // total (grade E). The stored value is the capped one, so no later
+      // step can calculate from an uncapped resit mark.
+      const obtained = capObtainedMarks(
+        b.obtained_marks, total, isSupplementaryExamType(await getExamType(b.exam_id)));
       const { rows } = await query(
         `INSERT INTO marks (exam_id, subject_id, student_id, lecturer_id, obtained_marks, total_marks, status, remarks)
          VALUES ($1,$2,$3,$4,$5,$6,'draft',$7)
@@ -164,7 +208,7 @@ router.post('/', requireRole('super_admin', 'exam_officer', 'lecturer'), lecture
                        remarks = EXCLUDED.remarks, status = 'draft', updated_at = now()
          RETURNING *`,
         [b.exam_id, b.subject_id, b.student_id, req.lecturerId || b.lecturer_id || null,
-         b.obtained_marks, total, b.remarks || null]);
+         obtained, total, b.remarks || null]);
       await recordHistory(query, {
         markId: rows[0].id, changedBy: req.user.id,
         oldValue: existing.rows[0]?.obtained_marks ?? null, newValue: rows[0].obtained_marks,
@@ -211,11 +255,11 @@ router.post('/bulk', requireRole('super_admin', 'exam_officer', 'lecturer'), lec
         }
         const { rows } = await query(
           `INSERT INTO marks (exam_id, subject_id, student_id, lecturer_id, obtained_marks, total_marks, status)
-           VALUES ($1,$2,$3,$4,$5,100,'draft')
+           VALUES ($1,$2,$3,$4,$5,$6,'draft')
            ON CONFLICT (exam_id, subject_id, student_id)
-           DO UPDATE SET obtained_marks = EXCLUDED.obtained_marks, status = 'draft', updated_at = now()
+           DO UPDATE SET obtained_marks = EXCLUDED.obtained_marks, total_marks = EXCLUDED.total_marks, status = 'draft', updated_at = now()
            RETURNING *`,
-          [req.body.exam_id, req.body.subject_id, m.student_id, req.lecturerId || null, m.obtained_marks]);
+          [req.body.exam_id, req.body.subject_id, m.student_id, req.lecturerId || null, m.obtained_marks, total]);
         await recordHistory(query, {
           markId: rows[0].id, changedBy: req.user.id,
           oldValue: ex?.obtained_marks ?? null, newValue: rows[0].obtained_marks,
@@ -424,7 +468,10 @@ router.post('/corrections/:correctionId/approve', requireRole('super_admin', 'ex
             `UPDATE results SET obtained_marks = $1, grade = $2, grade_point = $3, updated_at = now()
               WHERE mark_id = $4`,
             [corr.proposed_value, grade.grade, grade.grade_point, mark.id]);
-          const gpa = await studentGpa(client, mark.student_id, mark.exam_id);
+          // The result row is unpublished (a published result blocks this
+          // approval above), so the exam GPA must count it
+          // (onlyPublished = false) — otherwise it stays NULL.
+          const gpa = await studentGpa(client, mark.student_id, mark.exam_id, false);
           await client.query(
             'UPDATE results SET gpa = $1 WHERE exam_id = $2 AND student_id = $3',
             [gpa, mark.exam_id, mark.student_id]);
@@ -473,6 +520,18 @@ router.get('/:id/history', requireRole('super_admin', 'exam_officer', 'lecturer'
         const scope = await getLecturerScope(req.user.id);
         if (!scope || !(await lecturerOwnsSubjectId(scope.lecturerId, mark.rows[0].subject_id))) {
           return res.status(403).json({ success: false, error: 'You can only view history for your own subjects' });
+        }
+      }
+      if (req.user.role === 'finance' || req.user.role === 'invigilator') {
+        return res.status(403).json({ success: false, error: 'This role cannot view marks' });
+      }
+      if (req.user.role === 'department_head') {
+        const deptId = await getDepartmentIdForUser(req.user.id);
+        const inDept = deptId != null && (await query(
+          'SELECT 1 FROM subjects WHERE id = $1 AND department_id = $2',
+          [mark.rows[0].subject_id, deptId])).rows.length > 0;
+        if (!inDept) {
+          return res.status(403).json({ success: false, error: 'Mark is not for a subject in your department' });
         }
       }
       const { rows } = await query(

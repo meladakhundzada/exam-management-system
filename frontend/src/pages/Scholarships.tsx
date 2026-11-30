@@ -118,7 +118,7 @@ export default function Scholarships() {
   const [students, setStudents] = useState<StudentPickerRow[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
   const [years, setYears] = useState<Array<{ id: number; name: string }>>([]);
-  const [semesters, setSemesters] = useState<Array<{ id: number; name: string; academic_year?: string }>>([]);
+  const [semesters, setSemesters] = useState<Array<{ id: number; name: string; academic_year?: string; academic_year_id?: number | null }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -159,6 +159,7 @@ export default function Scholarships() {
           id: Number(s.id),
           name: String(s.name),
           academic_year: String(s.academic_year ?? ''),
+          academic_year_id: s.academic_year_id == null ? null : Number(s.academic_year_id),
         })));
       })
       .catch(() => { setYears([]); setSemesters([]); });
@@ -176,6 +177,19 @@ export default function Scholarships() {
   }, [studentSearch, isStaff]);
 
   const pendingAwards = useMemo(() => awards.filter((a) => a.status === 'pending'), [awards]);
+
+  // Semesters belong to one academic year: once a year is chosen, only
+  // its semesters are offered, so an award cannot pair a year with a
+  // semester from another year (the backend checks each id exists, not
+  // that the pair belongs together).
+  const awardSemesters = useMemo(() => {
+    if (!awardForm.academic_year_id) return semesters;
+    const yearId = Number(awardForm.academic_year_id);
+    const byId = semesters.filter((s) => s.academic_year_id === yearId);
+    if (byId.length) return byId;
+    const yearName = years.find((y) => y.id === yearId)?.name;
+    return yearName ? semesters.filter((s) => s.academic_year === yearName) : semesters;
+  }, [semesters, awardForm.academic_year_id, years]);
   const filteredAwards = useMemo(
     () => (awardFilter ? awards.filter((a) => a.status === awardFilter) : awards),
     [awards, awardFilter],
@@ -385,12 +399,12 @@ export default function Scholarships() {
           <label className="mt-3 block text-sm font-medium">Student
             <select required value={awardForm.student_id} onChange={(e) => setAwardForm({ ...awardForm, student_id: e.target.value })} className={inputCls}>
               <option value="">Choose a student…</option>
-              {students.map((st) => <option key={st.id} value={st.id}>{st.full_name} ({st.student_id}) — {st.department_name}</option>)}
+              {students.map((st) => <option key={st.id} value={st.id}>{st.full_name} ({st.student_id}) — {st.department_name ?? 'No department'}</option>)}
             </select>
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="mt-3 block text-sm font-medium">Academic year (optional)
-              <select value={awardForm.academic_year_id} onChange={(e) => setAwardForm({ ...awardForm, academic_year_id: e.target.value })} className={inputCls}>
+              <select value={awardForm.academic_year_id} onChange={(e) => setAwardForm({ ...awardForm, academic_year_id: e.target.value, semester_id: '' })} className={inputCls}>
                 <option value="">Any year</option>
                 {years.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
               </select>
@@ -398,8 +412,9 @@ export default function Scholarships() {
             <label className="mt-3 block text-sm font-medium">Semester (optional)
               <select value={awardForm.semester_id} onChange={(e) => setAwardForm({ ...awardForm, semester_id: e.target.value })} className={inputCls}>
                 <option value="">Any semester</option>
-                {semesters.map((s) => <option key={s.id} value={s.id}>{s.name}{s.academic_year ? ` (${s.academic_year})` : ''}</option>)}
+                {awardSemesters.map((s) => <option key={s.id} value={s.id}>{s.name}{s.academic_year ? ` (${s.academic_year})` : ''}</option>)}
               </select>
+              {awardForm.academic_year_id && !awardSemesters.length && <span className="mt-1 block text-xs text-slate-500">No semesters in this academic year yet.</span>}
             </label>
           </div>
           <button type="submit" disabled={saving} className="mt-4 rounded-lg bg-navy-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create pending award</button>

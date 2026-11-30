@@ -46,15 +46,22 @@ async function getGradeScale(client) {
 }
 
 // Compute (and return) a student's GPA for one exam and CGPA overall,
-// from published results only. Students must never see unpublished results.
-async function studentGpa(client, studentId, examId = null) {
+// from published results only — unless onlyPublished is false, in which
+// case the exam's not-yet-published results count too. The published-only
+// default is what students must ever see (CGPA, transcripts). The
+// unpublished-inclusive form is only for the exam-GPA snapshot stored by
+// results.calculate / the mark-correction approval: a freshly calculated
+// result is unpublished by definition, so the published-only query
+// returned no rows and the stored gpa was always null.
+async function studentGpa(client, studentId, examId = null, onlyPublished = true) {
   const params = [studentId];
   let examFilter = '';
   if (examId) { params.push(examId); examFilter = 'AND r.exam_id = $2'; }
+  const publishedFilter = onlyPublished ? 'AND r.is_published' : '';
   const { rows } = await client.query(
     `SELECT r.grade_point, s.credit_hours
        FROM results r JOIN subjects s ON s.id = r.subject_id
-      WHERE r.student_id = $1 AND r.is_published ${examFilter}`,
+      WHERE r.student_id = $1 ${publishedFilter} ${examFilter}`,
     params,
   );
   return calculateGpa(rows);

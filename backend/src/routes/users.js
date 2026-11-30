@@ -76,7 +76,10 @@ const createValidators = [
   body('phone').optional({ values: 'falsy' }).custom(phone),
   body('department_id').optional().isInt({ min: 1 }),
   body('employee_id').optional().trim(),
-  body('student_id').optional().trim(),
+  // Student IDs are plain numbers only (001, 002, …): enforced here as
+  // well as in students.js, so the old STU-2026-001 format cannot come
+  // back through the Users form.
+  body('student_id').optional().trim().matches(/^\d+$/).withMessage('Student ID must be numbers only (e.g. 001)'),
   body('admission_year').optional().custom(admissionYear),
   body('current_semester').optional().isInt({ min: 1, max: 8 }),
 ];

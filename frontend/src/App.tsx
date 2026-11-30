@@ -16,6 +16,7 @@ import Subjects from './pages/Subjects';
 import Lecturers from './pages/Lecturers';
 import Timetable from './pages/Timetable';
 import Attendance from './pages/Attendance';
+import ClassAttendance from './pages/ClassAttendance';
 import Complaints from './pages/Complaints';
 import Reports from './pages/Reports';
 import Notifications from './pages/Notifications';
@@ -141,6 +142,7 @@ function Layout() {
             <Route path="/subjects" element={<Subjects />} />
             <Route path="/timetable" element={<Timetable />} />
             <Route path="/attendance" element={<Attendance />} />
+            <Route path="/class-attendance" element={<ClassAttendance />} />
             <Route path="/admit-card" element={<AdmitCard />} />
             <Route path="/complaints" element={<Complaints />} />
             <Route path="/reports" element={<Reports />} />

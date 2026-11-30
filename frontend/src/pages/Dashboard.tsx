@@ -28,12 +28,11 @@ export default function Dashboard() {
   const isController = hasRole('EXAM_CONTROLLER');
   const isDeptHead = hasRole('DEPARTMENT_HEAD');
   const isInvigilator = hasRole('INVIGILATOR');
-  // Least privilege: GET /api/dashboard/stats currently returns
-  // SYSTEM-WIDE totals for any role the backend does not scope
-  // (dashboard.js scopedIds() only handles lecturer/student), so the
-  // Department Head and Invigilator must not even request it — their
-  // sections below load only their own scope, and the backend worker
-  // still has to scope the endpoint before these roles may call it.
+  // Least privilege: the backend now scopes GET /api/dashboard/stats
+  // for department_head and invigilator too (dashboard.js scopedIds()),
+  // but these roles still do not request it — their sections below load
+  // only their own scope from the department-filtered list endpoints
+  // (DeptHeadCards) or show no numbers at all (InvigilatorCards).
   // The Examination Controller monitors the whole system, so the
   // system-wide stats are the correct scope for that role.
   const needsStats = !isDeptHead && !isInvigilator;
@@ -319,10 +318,15 @@ function Charts({ stats, isLecturer }: { stats: DashboardStats; isLecturer: bool
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={stats.resultsByDepartment}>
               <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="department" /><YAxis domain={[0, 4]} />
+              <XAxis dataKey="department" />
+              {/* Two scales: GPA is 0–4, pass rate is 0–100%. One shared
+                  0–4 axis clipped the pass-rate line to the top of the
+                  chart, so it rendered as a flat line at the maximum. */}
+              <YAxis yAxisId="gpa" domain={[0, 4]} />
+              <YAxis yAxisId="pass" orientation="right" domain={[0, 100]} />
               <Tooltip /><Legend />
-              <Line type="monotone" dataKey="averageGpa" stroke="#1d4ed8" name="Average GPA" />
-              <Line type="monotone" dataKey="passRate" stroke="#10b981" name="Pass rate (%)" />
+              <Line yAxisId="gpa" type="monotone" dataKey="averageGpa" stroke="#1d4ed8" name="Average GPA" />
+              <Line yAxisId="pass" type="monotone" dataKey="passRate" stroke="#10b981" name="Pass rate (%)" />
             </LineChart>
           </ResponsiveContainer>
         </div>

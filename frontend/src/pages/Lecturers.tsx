@@ -87,7 +87,19 @@ export default function Lecturers() {
         emptyMessage="No lecturers yet — create one on the User Management page."
         searchableKeys={[(r) => r.full_name, (r) => r.employee_id, (r) => r.email]}
         actions={(row) => (
-          <button onClick={() => showSubjects(row)} className="text-navy-600 hover:underline">
+          <button
+            onClick={() => {
+              // The button reads "Hide subjects" when this row is open —
+              // it must actually close the panel, not re-fetch and stay open.
+              if (selected?.lecturerId === row.lecturerId) {
+                setSelected(null);
+                setSelectedSubjects([]);
+              } else {
+                showSubjects(row);
+              }
+            }}
+            className="text-navy-600 hover:underline"
+          >
             {selected?.lecturerId === row.lecturerId ? 'Hide subjects' : 'View subjects'}
           </button>
         )}

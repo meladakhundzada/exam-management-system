@@ -123,6 +123,13 @@ export default function Subjects() {
     if (form.title.trim().length < 2) return 'Subject title is required.';
     if (!form.departmentId) return 'Choose a department.';
     if (form.creditHours < 0.5 || form.creditHours > 6) return 'Credit hours must be between 0.5 and 6.';
+    // PUT /api/subjects keeps the old value when lecturer_id /
+    // semester_id is omitted (COALESCE), so clearing an assigned
+    // lecturer or semester would silently do nothing — refuse it
+    // here instead of showing a success notice for a change that
+    // never happened. (Backend fix: honour an explicit null.)
+    if (editing && editing.lecturer_id && !form.lecturerId) return 'The assigned lecturer cannot be removed here — pick a different lecturer or keep the current one.';
+    if (editing && editing.semester_id && !form.semesterId) return 'The assigned semester cannot be removed here — pick a different semester or keep the current one.';
     return null;
   };
 

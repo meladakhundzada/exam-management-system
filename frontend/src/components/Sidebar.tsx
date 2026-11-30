@@ -23,6 +23,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/my-courses', label: 'My Courses', icon: '📚', roles: ['STUDENT'] },
   { to: '/my-attendance', label: 'My Attendance', icon: '✅', roles: ['STUDENT'] },
   { to: '/attendance', label: 'Attendance', icon: '✅', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'EXAM_CONTROLLER', 'INVIGILATOR'] },
+  { to: '/class-attendance', label: 'Class Attendance', icon: '📋', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER'] },
   { to: '/marks', label: 'Marks Entry', icon: '✏️', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'EXAM_CONTROLLER'] },
   { to: '/results', label: 'Results', icon: '📊', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'STUDENT', 'EXAM_CONTROLLER', 'DEPARTMENT_HEAD'] },
   { to: '/fees', label: 'Fees', icon: '💰', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'FINANCE', 'STUDENT'] },
@@ -33,10 +34,10 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/admit-card', label: 'Admit Card', icon: '🎫', roles: ['STUDENT'] },
   { to: '/complaints', label: 'Complaints / Rechecking', icon: '🔍', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'STUDENT'] },
   { to: '/reports', label: 'Reports', icon: '📄', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'FINANCE', 'LECTURER', 'EXAM_CONTROLLER', 'DEPARTMENT_HEAD'] },
-  { to: '/notifications', label: 'Notifications', icon: '🔔', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER'] },
+  { to: '/notifications', label: 'Notifications', icon: '🔔', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'STUDENT'] },
   { to: '/users', label: 'User Management', icon: '👥', roles: ['SUPER_ADMIN'] },
   { to: '/audit-logs', label: 'Audit Logs', icon: '🧾', roles: ['SUPER_ADMIN'] },
-  { to: '/settings', label: 'Settings & Backup', icon: '⚙️', roles: ['SUPER_ADMIN', 'STUDENT', 'LECTURER'] },
+  { to: '/settings', label: 'Settings & Backup', icon: '⚙️', roles: ['SUPER_ADMIN', 'STUDENT', 'LECTURER', 'EXAM_OFFICER', 'FINANCE'] },
 ];
 
 export default function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {

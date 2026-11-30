@@ -47,6 +47,11 @@ export default function Complaints() {
   const [myStudentId, setMyStudentId] = useState(user?.studentId ?? '');
   const [exams, setExams] = useState<Array<{ id: number; title: string }>>([]);
   const [subjects, setSubjects] = useState<Array<{ id: number; code: string; title: string }>>([]);
+  // Dropdown load failures are surfaced, not swallowed: the subjects list
+  // 403s for students (see report), so without this the Subject dropdown
+  // would sit permanently empty with no explanation.
+  const [examsFailed, setExamsFailed] = useState(false);
+  const [subjectsFailed, setSubjectsFailed] = useState(false);
   const [form, setForm] = useState({ type: 'rechecking' as ComplaintType, examId: '', subjectId: '', description: '' });
   const [formError, setFormError] = useState<string | null>(null);
   const [filing, setFiling] = useState(false);
@@ -80,12 +85,24 @@ export default function Complaints() {
     load();
     examsApi.list({ limit: 500 })
       .then(({ data }) => setExams(data.data as unknown as Array<{ id: number; title: string }>))
-      .catch(() => setExams([]));
+      .catch(() => { setExams([]); setExamsFailed(true); });
     subjectsApi.list({ limit: 500 })
       .then(({ data }) => setSubjects(data.data as unknown as Array<{ id: number; code: string; title: string }>))
-      .catch(() => setSubjects([]));
+      .catch(() => { setSubjects([]); setSubjectsFailed(true); });
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, []);
+
+  // The staff review queue (GET /results/complaints/list) does not return
+  // exam_title (backend bug — see report), but the exam id is on the row
+  // and this page already loads the exam list for the filing form, so
+  // resolve the title from it instead of showing "—".
+  const examTitleById = new Map(exams.map((e) => [e.id, e.title]));
+  // The student's own list (GET /students/:id/complaints) returns no
+  // student_name, so the Student column would show the bare internal
+  // record id (e.g. "3"); for a student viewing their own complaints the
+  // signed-in name is the right display value.
+  const studentDisplayName = (r: ComplaintRow) =>
+    r.student_name || (isStudent ? user?.fullName || '' : '') || String(r.student_id);
 
   const fileComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,9 +160,9 @@ export default function Complaints() {
 
   const columns: Column<ComplaintRow>[] = [
     { key: 'id', header: '#', sortable: true, accessor: (r) => Number(r.id) },
-    { key: 'student', header: 'Student', sortable: true, accessor: (r) => r.student_name ?? String(r.student_id) },
+    { key: 'student', header: 'Student', sortable: true, accessor: (r) => studentDisplayName(r) },
     { key: 'type', header: 'Type', accessor: (r) => TYPE_LABELS[r.type] ?? r.type },
-    { key: 'exam', header: 'Exam / Subject', accessor: (r) => `${r.exam_title ?? '—'} / ${r.subject_code ?? '—'}` },
+    { key: 'exam', header: 'Exam / Subject', accessor: (r) => `${r.exam_title ?? (r.exam_id != null ? examTitleById.get(r.exam_id) : undefined) ?? '—'} / ${r.subject_code ?? '—'}` },
     { key: 'description', header: 'Description', accessor: (r) => r.description },
     {
       key: 'status', header: 'Status', accessor: (r) => r.status,
@@ -180,7 +197,20 @@ export default function Complaints() {
           {formError && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="text-sm font-medium">Your student record ID
-              <input required inputMode="numeric" value={myStudentId} onChange={(e) => setMyStudentId(e.target.value)} placeholder="e.g. 1" className={inputCls} />
+              <input
+                required inputMode="numeric" value={myStudentId}
+                // Linked from the signed-in account: this is the internal
+                // record id (e.g. 3), NOT the public student number (001).
+                // Typing the public number here 403s on the backend
+                // (studentIdMatchesSelf), so it is not editable when known.
+                readOnly={Boolean(user?.studentId)}
+                onChange={(e) => setMyStudentId(e.target.value)} placeholder="e.g. 1" className={inputCls}
+              />
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                {user?.studentId
+                  ? 'Filled in from your account — this is your internal record ID, not your public student number (001).'
+                  : 'Ask the Examination Office if you do not know it — it is your internal record ID, not your public student number (001).'}
+              </span>
             </label>
             <label className="text-sm font-medium">Type
               <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as ComplaintType })} className={inputCls}>
@@ -192,12 +222,14 @@ export default function Complaints() {
                 <option value="">Not specific to one exam</option>
                 {exams.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}
               </select>
+              {examsFailed && <span className="mt-1 block text-xs font-normal text-slate-500">Examinations could not be loaded — you can still file without choosing one.</span>}
             </label>
             <label className="text-sm font-medium">Subject (optional)
               <select value={form.subjectId} onChange={(e) => setForm({ ...form, subjectId: e.target.value })} className={inputCls}>
                 <option value="">Not specific to one subject</option>
                 {subjects.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.title}</option>)}
               </select>
+              {subjectsFailed && <span className="mt-1 block text-xs font-normal text-slate-500">Subjects could not be loaded — file without choosing one; the Examination Office can link it later.</span>}
             </label>
             <label className="text-sm font-medium sm:col-span-2">Description
               <textarea required rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Explain what is wrong and what you are asking for…" className={inputCls} />
@@ -241,7 +273,7 @@ export default function Complaints() {
         data={complaints}
         loading={loading}
         emptyMessage={isLecturer ? 'No complaints are shown for lecturers yet — see the note above.' : isStudent ? 'You have not filed any complaints yet.' : 'No complaints found.'}
-        searchableKeys={[(r) => r.description, (r) => r.student_name ?? '', (r) => r.subject_code ?? '']}
+        searchableKeys={[(r) => r.description, (r) => studentDisplayName(r), (r) => r.subject_code ?? '']}
         actions={isStaff ? (row) => (
           <span className="flex flex-col gap-1">
             <button onClick={() => openReview(row)} className="text-left text-navy-600 hover:underline">Review</button>
@@ -255,7 +287,7 @@ export default function Complaints() {
           <form onSubmit={submitReview} className="w-full max-w-lg rounded-xl bg-white p-6 dark:bg-slate-800">
             <h2 className="text-lg font-bold">Review complaint #{reviewTarget.id}</h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              {reviewTarget.student_name ?? `Student ${reviewTarget.student_id}`} · {TYPE_LABELS[reviewTarget.type] ?? reviewTarget.type}
+              {studentDisplayName(reviewTarget)} · {TYPE_LABELS[reviewTarget.type] ?? reviewTarget.type}
             </p>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{reviewTarget.description}</p>
             {reviewError && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{reviewError}</p>}

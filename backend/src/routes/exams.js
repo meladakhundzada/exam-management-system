@@ -143,6 +143,63 @@ function invigilatorConflictMessage(c) {
   return `Invigilator is already assigned to ${c.exam_title} (${c.subject_code}) on ${String(c.exam_date).slice(0, 10)} ${String(c.start_time).slice(0, 5)}–${String(c.end_time).slice(0, 5)}`;
 }
 
+// ---- Attendance eligibility (user rule, 2026-11-30) ------------------------
+// A student must have at least 75% attendance in EACH SUBJECT to sit the
+// exam in that subject; below 75% they are not included in the exam.
+// Exactly 75% passes. Attendance is CLASS attendance, counted over the
+// sessions held for the subject (class_attendance_sessions /
+// class_attendance_records, migration 013): total = sessions held for
+// the subject, present = sessions where the student's record is
+// 'present'. 'late' counts as not present, matching the dashboard
+// attendance rate (dashboard.js). A session with no record for a
+// student counts as ABSENT for that student — the class was held and
+// the student was not marked present. When no sessions have been held
+// for a subject yet, registration is NOT blocked (there is nothing to
+// fail yet). The percentage / eligibility maths lives in
+// utils/attendance.js (attendancePct / isEligible) so it is decided in
+// exactly one place and unit-tested without a database.
+// Returns [{ student_id, student_no, full_name, subject_id, subject_code,
+//            present, total, percentage }] for every student/subject below
+// 75% — [] when everyone is eligible. Comparison is integer-exact
+// (present*100 < 75*total) so 75% exactly passes and float rounding
+// cannot fail a student on the boundary.
+const { MIN_ATTENDANCE_PCT, attendancePct, isEligible } = require('../utils/attendance');
+
+async function findAttendanceBlocks(examId, studentIds) {
+  if (!studentIds.length) return [];
+  const { rows } = await query(
+    `SELECT en.student_id, s.student_id AS student_no, s.full_name,
+            es.subject_id, sub.code AS subject_code,
+            count(DISTINCT cas.id)::int AS total,
+            count(DISTINCT cas.id) FILTER (WHERE car.status = 'present')::int AS present
+       FROM exam_schedules es
+       JOIN subjects sub ON sub.id = es.subject_id
+       JOIN enrollments en ON en.subject_id = es.subject_id AND en.status = 'enrolled'
+       JOIN students s ON s.id = en.student_id
+       LEFT JOIN class_attendance_sessions cas ON cas.subject_id = es.subject_id
+       LEFT JOIN class_attendance_records car ON car.session_id = cas.id AND car.student_id = en.student_id
+      WHERE es.exam_id = $1 AND en.student_id = ANY($2::int[])
+      GROUP BY en.student_id, s.student_id, s.full_name, es.subject_id, sub.code`,
+    [examId, studentIds]);
+  return rows
+    .filter((r) => !isEligible(r.present, r.total, MIN_ATTENDANCE_PCT))
+    .map((r) => ({
+      student_id: r.student_id,
+      student_no: r.student_no,
+      full_name: r.full_name,
+      subject_id: r.subject_id,
+      subject_code: r.subject_code,
+      present: r.present,
+      total: r.total,
+      percentage: attendancePct(r.present, r.total),
+    }));
+}
+
+function attendanceBlockMessage(blocks) {
+  const b = blocks[0];
+  return `${b.full_name} (${b.student_no}) has ${b.percentage}% attendance in ${b.subject_code} (${b.present}/${b.total} sessions) — at least ${MIN_ATTENDANCE_PCT}% is required to sit the exam in that subject`;
+}
+
 // Lecturers row for a user (null when the user has no linked row).
 async function lecturerIdForUser(userId) {
   const { rows } = await query('SELECT id FROM lecturers WHERE user_id = $1', [userId]);
@@ -302,6 +359,15 @@ router.get('/:id', param('id').isInt(), validate, async (req, res, next) => {
         return res.status(403).json({ success: false, error: 'You are not assigned to any session of this examination' });
       }
     }
+    // A student sees only the schedules of subjects they are enrolled
+    // in; the exam itself (title/dates) is not sensitive. Without this
+    // the backend served every schedule to any student, and only the
+    // frontend Timetable filter stood between them and other subjects.
+    let studentId = null;
+    if (req.user.role === 'student') {
+      const sRows = await query('SELECT id FROM students WHERE user_id = $1', [req.user.id]);
+      studentId = sRows[0] ? sRows[0].id : -1;
+    }
     const scheduleParams = [req.params.id];
     let scheduleClause = 'WHERE es.exam_id = $1';
     if (lecturerId !== null) {
@@ -315,6 +381,10 @@ router.get('/:id', param('id').isInt(), validate, async (req, res, next) => {
     if (invScheduleIds !== null) {
       scheduleParams.push(invScheduleIds.length ? invScheduleIds : [-1]);
       scheduleClause += ` AND es.id = ANY($${scheduleParams.length}::int[])`;
+    }
+    if (studentId !== null) {
+      scheduleParams.push(studentId);
+      scheduleClause += ` AND es.subject_id IN (SELECT subject_id FROM enrollments WHERE student_id = $${scheduleParams.length} AND status = 'enrolled')`;
     }
     const schedules = await query(
       `SELECT es.*, sub.code AS subject_code, sub.title AS subject_title,
@@ -331,7 +401,8 @@ router.get('/:id', param('id').isInt(), validate, async (req, res, next) => {
 router.post('/', MANAGE_OR_LECTURER,
   [body('academic_year_id').isInt({ min: 1 }), body('semester_id').isInt({ min: 1 }),
    body('title').trim().notEmpty(), body('exam_type').isIn(['midterm', 'final', 'quiz', 'supplementary', 'entry']),
-   body('start_date').isISO8601(), body('end_date').isISO8601()], validate,
+   body('start_date').isISO8601(), body('end_date').isISO8601(),
+   body('status').optional().isIn(['draft', 'scheduled', 'ongoing', 'completed', 'cancelled'])], validate,
   async (req, res, next) => {
     // Exam headers carry no subject, so any lecturer may create one; it
     // only becomes visible to them once they schedule one of their own
@@ -348,7 +419,9 @@ router.post('/', MANAGE_OR_LECTURER,
   });
 
 router.put('/:id', MANAGE, param('id').isInt(),
-  [body('title').optional().trim().notEmpty(), body('status').optional().isIn(['draft', 'scheduled', 'ongoing', 'completed', 'cancelled'])],
+  [body('title').optional().trim().notEmpty(), body('status').optional().isIn(['draft', 'scheduled', 'ongoing', 'completed', 'cancelled']),
+   body('exam_type').optional().isIn(['midterm', 'final', 'quiz', 'supplementary', 'entry']),
+   body('start_date').optional().isISO8601(), body('end_date').optional().isISO8601()],
   validate, async (req, res, next) => {
     try {
       const b = req.body;
@@ -545,6 +618,7 @@ router.post('/schedules/:scheduleId/allocate', MANAGE, param('scheduleId').isInt
 router.post('/schedules/:scheduleId/attendance', ATTENDANCE_MARKERS, param('scheduleId').isInt(),
   [body('records').isArray({ min: 1 }),
    body('records.*.student_id').isInt({ min: 1 }),
+   body('records.*.room_id').optional().isInt({ min: 1 }),
    body('records.*.status').isIn(['present', 'absent', 'late'])], validate,
   async (req, res, next) => {
     try {
@@ -663,6 +737,12 @@ router.post('/:id/registrations', MANAGE_OR_LECTURER, param('id').isInt(),
           return res.status(400).json({ success: false, error: studentConflictMessage(conflicts), conflicts });
         }
       }
+      // Attendance eligibility: below 75% in any subject of this exam
+      // the student may not sit that subject's exam — reject.
+      const attendanceBlocks = await findAttendanceBlocks(req.params.id, [req.body.student_id]);
+      if (attendanceBlocks.length) {
+        return res.status(400).json({ success: false, error: attendanceBlockMessage(attendanceBlocks), attendance_blocked: attendanceBlocks });
+      }
       const { rows } = await query(
         `INSERT INTO exam_registrations (exam_id, student_id, status, registered_by)
          VALUES ($1,$2,'registered',$3)
@@ -724,11 +804,16 @@ router.post('/:id/registrations/bulk', MANAGE_OR_LECTURER, param('id').isInt(),
           WHERE s.id = ANY($2::int[])`,
         [req.params.id, candidateIds])).rows.map((r) => r.id) : [];
       const clashSet = new Set(clashing);
+      // Attendance eligibility: students below 75% in any subject of
+      // this exam are skipped (they may not sit that subject's exam),
+      // and reported — like skipped_conflict, never failing the batch.
+      const attendanceBlocks = await findAttendanceBlocks(req.params.id, candidateIds);
+      const attendanceSet = new Set(attendanceBlocks.map((b) => b.student_id));
       const already = await query(
         "SELECT student_id FROM exam_registrations WHERE exam_id = $1 AND status = 'registered' AND student_id = ANY($2::int[])",
         [req.params.id, candidateIds.length ? candidateIds : [-1]]);
       const alreadySet = new Set(already.rows.map((r) => r.student_id));
-      const toRegister = candidates.rows.filter((r) => !clashSet.has(r.id) && !alreadySet.has(r.id));
+      const toRegister = candidates.rows.filter((r) => !clashSet.has(r.id) && !alreadySet.has(r.id) && !attendanceSet.has(r.id));
       const registered = await withTransaction(async (client) => {
         let n = 0;
         for (const r of toRegister) {
@@ -742,13 +827,15 @@ router.post('/:id/registrations/bulk', MANAGE_OR_LECTURER, param('id').isInt(),
         }
         return n;
       });
-      await logAudit({ userId: req.user.id, action: 'exams.register_bulk', entityType: 'exam_registrations', entityId: Number(req.params.id), newValues: { registered, already_registered: alreadySet.size, skipped_conflict: clashSet.size }, req });
+      await logAudit({ userId: req.user.id, action: 'exams.register_bulk', entityType: 'exam_registrations', entityId: Number(req.params.id), newValues: { registered, already_registered: alreadySet.size, skipped_conflict: clashSet.size, skipped_attendance: attendanceSet.size }, req });
       return res.status(201).json({
         success: true,
         data: {
           registered,
           already_registered: alreadySet.size,
           skipped_conflict: clashSet.size,
+          skipped_attendance: attendanceSet.size,
+          attendance_blocked: attendanceBlocks,
           total_candidates: candidates.rows.length,
         },
       });
@@ -757,11 +844,23 @@ router.post('/:id/registrations/bulk', MANAGE_OR_LECTURER, param('id').isInt(),
 
 // GET /api/exams/:id/registrations — registered students for an exam.
 // Lecturers: only exams with one of their subjects. Students: own row only.
-router.get('/:id/registrations', param('id').isInt(), validate, async (req, res, next) => {
+// Department heads: only exams with a schedule in their department.
+// Finance and invigilators have no registration remit: 403.
+router.get('/:id/registrations', requireRole('super_admin', 'exam_officer', 'exam_controller', 'lecturer', 'student', 'department_head'), param('id').isInt(), validate, async (req, res, next) => {
   try {
     const { page, limit, offset } = pagination(req);
     if (req.user.role === 'lecturer' && !(await lecturerMayManageExam(req, req.params.id))) {
       return res.status(403).json({ success: false, error: 'Examination is not for one of your assigned subjects' });
+    }
+    if (req.user.role === 'department_head') {
+      const deptId = await getDepartmentIdForUser(req.user.id);
+      const owns = deptId != null && (await query(
+        `SELECT 1 FROM exam_schedules es JOIN subjects sub ON sub.id = es.subject_id
+          WHERE es.exam_id = $1 AND sub.department_id = $2 LIMIT 1`,
+        [req.params.id, deptId])).rows.length > 0;
+      if (!owns) {
+        return res.status(403).json({ success: false, error: 'Examination has no scheduled subject in your department' });
+      }
     }
     const params = [req.params.id];
     let extra = '';
@@ -850,6 +949,18 @@ router.get('/schedules/:scheduleId/invigilators', param('scheduleId').isInt(), v
       if (!schedule) return res.status(404).json({ success: false, error: 'Schedule not found' });
       if (req.user.role === 'student') {
         return res.status(403).json({ success: false, error: 'Students cannot view invigilator assignments' });
+      }
+      if (req.user.role === 'finance') {
+        return res.status(403).json({ success: false, error: 'Finance cannot view invigilator assignments' });
+      }
+      if (req.user.role === 'department_head') {
+        const deptId = await getDepartmentIdForUser(req.user.id);
+        const inDept = deptId != null && (await query(
+          'SELECT 1 FROM subjects WHERE id = $1 AND department_id = $2',
+          [schedule.subject_id, deptId])).rows.length > 0;
+        if (!inDept) {
+          return res.status(403).json({ success: false, error: 'Schedule is not in your department' });
+        }
       }
       if (req.user.role === 'lecturer') {
         const scope = await getLecturerScope(req.user.id);
@@ -965,7 +1076,7 @@ router.get('/schedules/:scheduleId/incidents', param('scheduleId').isInt(), vali
       if (req.user.role === 'student') {
         return res.status(403).json({ success: false, error: 'Students cannot view incident reports' });
       }
-      const isStaff = ['super_admin', 'exam_officer'].includes(req.user.role);
+      const isStaff = ['super_admin', 'exam_officer', 'exam_controller'].includes(req.user.role);
       let scopeClause = '';
       const params = [req.params.scheduleId];
       if (!isStaff) {
@@ -1115,6 +1226,24 @@ router.get('/schedules/:scheduleId/seating', param('scheduleId').isInt(), valida
         if (!scope || !(await lecturerOwnsSchedule(scope.lecturerId, req.params.scheduleId))) {
           return res.status(403).json({ success: false, error: 'Schedule is not for one of your assigned subjects' });
         }
+      }
+      // Finance has no seating remit; department heads see only their
+      // own department's schedules; invigilators only sessions they are
+      // assigned to.
+      if (req.user.role === 'finance') {
+        return res.status(403).json({ success: false, error: 'Finance cannot view seating plans' });
+      }
+      if (req.user.role === 'department_head') {
+        const deptId = await getDepartmentIdForUser(req.user.id);
+        const inDept = deptId != null && (await query(
+          'SELECT 1 FROM subjects WHERE id = $1 AND department_id = $2',
+          [schedule.subject_id, deptId])).rows.length > 0;
+        if (!inDept) {
+          return res.status(403).json({ success: false, error: 'Schedule is not in your department' });
+        }
+      }
+      if (req.user.role === 'invigilator' && !(await isAssignedInvigilator(req.user.id, req.params.scheduleId))) {
+        return res.status(403).json({ success: false, error: 'You are not assigned to this session' });
       }
       const params = [req.params.scheduleId];
       let extra = '';

@@ -88,6 +88,9 @@ const emptyForm = (studentNo: string): FormState => ({
 export default function Students() {
   const { hasRole } = useAuth();
   const canManage = hasRole('SUPER_ADMIN', 'EXAM_OFFICER');
+  // DELETE /api/students is super_admin only — an Exam Officer must not
+  // be shown a Delete button that always fails with 403.
+  const canDelete = hasRole('SUPER_ADMIN');
   // Lecturers are read-only here (Add / Edit / Delete are canManage-gated
   // below) and see only students in their own department or enrolled in
   // one of their subjects — that scoping is enforced server-side by
@@ -273,11 +276,11 @@ export default function Students() {
       <div className="flex flex-wrap items-center gap-3">
         <div>
           <h1 className="text-2xl font-bold">Students</h1>
-          <p className="text-sm text-slate-500">{isLecturer ? 'Students in your department (read-only). For the students enrolled in one of your subjects, use Marks Entry for that subject.' : 'Register and manage students. Student numbers are generated automatically and emails must be unique.'}</p>
+          <p className="text-sm text-slate-500">{isLecturer ? 'Students in your department and students enrolled in your subjects (read-only). Use Marks Entry for a subject to enter marks for its students.' : 'Register and manage students. Student numbers are generated automatically and emails must be unique.'}</p>
         </div>
         <div className="ml-auto flex gap-2">
           {canManage && (
-            <button onClick={exportCsv} className="rounded-lg border bg-white px-3 py-2 text-sm dark:bg-slate-800">Export CSV</button>
+            <button onClick={exportCsv} className="rounded-lg border bg-white px-3 py-2 text-sm dark:bg-slate-800">Export Excel</button>
           )}
           {canManage && (
             <button onClick={openCreate} className="rounded-lg bg-navy-600 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-700">+ Add Student</button>
@@ -287,7 +290,7 @@ export default function Students() {
 
       {isLecturer && (
         <div role="status" className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800 dark:bg-blue-900/30 dark:text-blue-200">
-          Lecturer view: showing students in your department only.
+          Lecturer view: showing students in your department and students enrolled in your subjects.
         </div>
       )}
 
@@ -307,7 +310,7 @@ export default function Students() {
         actions={canManage ? (row) => (
           <span className="flex gap-2">
             <button onClick={() => openEdit(row)} className="text-navy-600 hover:underline">Edit</button>
-            <button onClick={() => setDeleteTarget(row)} className="text-red-600 hover:underline">Delete</button>
+            {canDelete && <button onClick={() => setDeleteTarget(row)} className="text-red-600 hover:underline">Delete</button>}
           </span>
         ) : undefined}
       />

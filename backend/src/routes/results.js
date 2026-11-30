@@ -65,9 +65,12 @@ router.post('/calculate/:examId', RESULTS_APPROVER, param('examId').isInt(), val
           out.push(rows[0]);
         }
         // Snapshot each student's GPA for this exam onto their result rows.
+        // The rows were just calculated and are still unpublished, so the
+        // snapshot must count them (onlyPublished = false) — the
+        // published-only query would find nothing and store NULL.
         const studentIds = [...new Set(out.map((r) => r.student_id))];
         for (const sid of studentIds) {
-          const gpa = await studentGpa(client, sid, examId);
+          const gpa = await studentGpa(client, sid, examId, false);
           await client.query('UPDATE results SET gpa = $1 WHERE exam_id = $2 AND student_id = $3', [gpa, examId, sid]);
         }
         return { created: out, skipped };
@@ -153,14 +156,26 @@ router.get('/', async (req, res, next) => {
       params.push(deptId ?? -1);
       where.push(`r.subject_id IN (SELECT id FROM subjects WHERE department_id = $${params.length})`);
     }
+    if (req.user.role === 'finance') {
+      // Finance has no results remit (no Results page; academic records
+      // are excluded from Finance, as in reports.js): 403, not a
+      // filtered list.
+      return res.status(403).json({ success: false, error: 'Finance cannot view academic results' });
+    }
+    if (req.user.role === 'invigilator') {
+      // Invigilators have no results remit (no Results page): 403.
+      return res.status(403).json({ success: false, error: 'Invigilators cannot view results' });
+    }
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const total = await query(
       `SELECT count(*)::int AS n FROM results r JOIN students s ON s.id = r.student_id ${clause}`, params);
     const { rows } = await query(
       `SELECT r.*, r.student_id AS student_pk, s.student_id AS student_no, s.full_name AS student_name, sub.code AS subject_code,
-              sub.title AS subject_title, sub.credit_hours, e.title AS exam_title
+              sub.title AS subject_title, sub.credit_hours, e.title AS exam_title,
+              m.total_marks
          FROM results r JOIN students s ON s.id = r.student_id
          JOIN subjects sub ON sub.id = r.subject_id JOIN examinations e ON e.id = r.exam_id
+         LEFT JOIN marks m ON m.exam_id = r.exam_id AND m.student_id = r.student_id AND m.subject_id = r.subject_id
          ${clause} ORDER BY r.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset]);
     return res.json(paginatedResponse(rows, total.rows[0].n, { page, limit }));
@@ -177,26 +192,41 @@ router.get('/student/:studentId', param('studentId').isInt(), validate, async (r
         return res.status(403).json({ success: false, error: 'Students can only view their own results' });
       }
     }
+    // Finance and invigilators have no results remit (no Results page):
+    // 403, matching the GET /results list guard above.
+    if (req.user.role === 'finance' || req.user.role === 'invigilator') {
+      return res.status(403).json({ success: false, error: 'This role cannot view student results' });
+    }
     // A lecturer sees only the student's results in their own subjects,
     // and the CGPA is computed over those rows only — the student's
     // overall CGPA (which covers other lecturers' subjects) must not leak.
+    // A department head is scoped the same way, to subjects of their own
+    // department (previously a department head saw the full transcript
+    // and the student's overall CGPA).
     const lecturerParams = [req.params.studentId];
     let lecturerClause = '';
     const isLecturer = req.user.role === 'lecturer';
+    const isDeptHead = req.user.role === 'department_head';
     if (isLecturer) {
       const scope = await getLecturerScope(req.user.id);
       lecturerParams.push(scope?.lecturerId ?? -1);
       lecturerClause = ` AND ${lecturerSubjectSql('r.subject_id', lecturerParams.length)}`;
     }
+    if (isDeptHead) {
+      const deptId = await getDepartmentIdForUser(req.user.id);
+      lecturerParams.push(deptId ?? -1);
+      lecturerClause = ` AND r.subject_id IN (SELECT id FROM subjects WHERE department_id = $${lecturerParams.length})`;
+    }
     const { rows } = await query(
       `SELECT r.*, s.student_id AS student_no, s.full_name AS student_name, sub.code AS subject_code, sub.title AS subject_title, sub.credit_hours,
-              e.title AS exam_title, e.exam_type
+              e.title AS exam_title, e.exam_type, m.total_marks
          FROM results r JOIN students s ON s.id = r.student_id
          JOIN subjects sub ON sub.id = r.subject_id
          JOIN examinations e ON e.id = r.exam_id
+         LEFT JOIN marks m ON m.exam_id = r.exam_id AND m.student_id = r.student_id AND m.subject_id = r.subject_id
         WHERE r.student_id = $1 AND r.is_published = TRUE${lecturerClause} ORDER BY e.start_date, sub.code`,
       lecturerParams);
-    const cgpa = isLecturer
+    const cgpa = (isLecturer || isDeptHead)
       ? calculateGpa(rows)
       : await studentGpa({ query: (t, p) => query(t, p) }, Number(req.params.studentId));
     return res.json({ success: true, data: { results: rows, cgpa, total_subjects: rows.length } });
@@ -204,7 +234,7 @@ router.get('/student/:studentId', param('studentId').isInt(), validate, async (r
 });
 
 // GET /api/results/grade-scales — the configurable grading table.
-router.get('/grade-scales/list', async (req, res, next) => {
+router.get('/grade-scales/list', requireRole('super_admin'), async (req, res, next) => {
   try {
     const { rows } = await query('SELECT * FROM grade_scales ORDER BY min_marks DESC');
     return res.json({ success: true, data: rows });
@@ -215,10 +245,20 @@ router.get('/grade-scales/list', async (req, res, next) => {
 router.put('/grade-scales/:grade', requireRole('super_admin'), param('grade').isLength({ min: 1, max: 5 }),
   [body('min_marks').optional().isFloat({ min: 0, max: 100 }),
    body('max_marks').optional().isFloat({ min: 0, max: 100 }),
-   body('grade_point').optional().isFloat({ min: 0, max: 4 })], validate,
+   body('grade_point').optional().isFloat({ min: 0, max: 4 }),
+   body('is_passing').optional().isBoolean()], validate,
   async (req, res, next) => {
     try {
       const b = req.body;
+      // A band with min above max matches no mark at all, so every result
+      // calculated under it would be skipped as "no grade band covers it".
+      const current = await query('SELECT min_marks, max_marks FROM grade_scales WHERE grade = $1', [req.params.grade.toUpperCase()]);
+      if (!current.rows[0]) return res.status(404).json({ success: false, error: 'Grade not found' });
+      const newMin = b.min_marks ?? Number(current.rows[0].min_marks);
+      const newMax = b.max_marks ?? Number(current.rows[0].max_marks);
+      if (Number(newMin) > Number(newMax)) {
+        return res.status(400).json({ success: false, error: `min_marks (${newMin}) cannot be above max_marks (${newMax})` });
+      }
       const { rows } = await query(
         `UPDATE grade_scales SET min_marks = COALESCE($1, min_marks), max_marks = COALESCE($2, max_marks),
            grade_point = COALESCE($3, grade_point), is_passing = COALESCE($4, is_passing) WHERE grade = $5 RETURNING *`,
@@ -236,9 +276,11 @@ router.get('/complaints/list', OFFICER, async (req, res, next) => {
     let clause = '';
     if (status) { params.push(status); clause = 'WHERE c.status = $1'; }
     const { rows } = await query(
-      `SELECT c.*, s.student_id, s.full_name AS student_name, sub.code AS subject_code
+      `SELECT c.*, s.student_id AS student_no, s.full_name AS student_name, sub.code AS subject_code,
+              e.title AS exam_title
          FROM complaints c JOIN students s ON s.id = c.student_id
-         LEFT JOIN subjects sub ON sub.id = c.subject_id ${clause} ORDER BY c.created_at DESC`, params);
+         LEFT JOIN subjects sub ON sub.id = c.subject_id
+         LEFT JOIN examinations e ON e.id = c.exam_id ${clause} ORDER BY c.created_at DESC`, params);
     return res.json({ success: true, data: rows });
   } catch (err) { return next(err); }
 });

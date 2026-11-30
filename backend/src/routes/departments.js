@@ -12,6 +12,7 @@ const { query, withTransaction } = require('../config/db');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { logAudit } = require('../utils/audit');
+const { personName } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
@@ -63,7 +64,9 @@ const createValidators = [
   body('faculty_id').optional().isInt({ min: 1 }),
   body('faculty_name').optional().trim(),
   body('faculty_code').optional().trim(),
-  body('head_name').optional().trim(),
+  // head_name is a person's name: letters only, like every other
+  // person name in the system (validation.js personName).
+  body('head_name').optional({ values: 'falsy' }).trim().custom(personName),
   body('description').optional().trim(),
 ];
 

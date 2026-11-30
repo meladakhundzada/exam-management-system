@@ -196,7 +196,7 @@ router.get('/students', requireRole(...STAFF), async (req, res, next) => {
     const { rows } = await query(
       `SELECT s.id, s.student_id, s.full_name, s.email, s.status,
               d.name AS department_name
-         FROM students s JOIN departments d ON d.id = s.department_id
+         FROM students s LEFT JOIN departments d ON d.id = s.department_id
         ${where} ORDER BY s.full_name LIMIT $${params.length + 1}`,
       [...params, limit],
     );

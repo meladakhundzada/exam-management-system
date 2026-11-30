@@ -4,6 +4,7 @@ import {
   departmentsApi, facultiesApi, Department, Faculty, apiErrorMessage,
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { validatePersonName } from '../utils/validation';
 
 // DataTable needs a string id; keep the numeric id alongside it.
 type DepartmentRow = Omit<Department, 'id'> & { id: string; deptId: number };
@@ -13,6 +14,9 @@ const NEW_FACULTY = '__new__';
 export default function Departments() {
   const { hasRole } = useAuth();
   const canManage = hasRole('SUPER_ADMIN', 'EXAM_OFFICER');
+  // DELETE /api/departments/:id is super_admin only — an Exam Officer
+  // must not be shown a Delete button that always fails with 403.
+  const canDelete = hasRole('SUPER_ADMIN');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [loading, setLoading] = useState(true);
@@ -59,6 +63,12 @@ export default function Departments() {
   const validate = () => {
     if (form.name.trim().length < 2) return 'Department name is required.';
     if (!/^[A-Za-z0-9-]{2,20}$/.test(form.code.trim())) return 'Department code must be 2–20 letters, digits or hyphens (e.g. CS).';
+    // The head of department is a person name — the same letters-only
+    // rule as everywhere else (no numbers, titles or punctuation).
+    if (form.headName.trim()) {
+      const headErr = validatePersonName(form.headName.trim());
+      if (headErr) return headErr;
+    }
     if (!form.facultyChoice) return 'Choose a faculty, or create a new one.';
     if (form.facultyChoice === NEW_FACULTY && form.facultyName.trim().length < 2) {
       return 'Enter the new faculty name (e.g. Faculty of Computer Science).';
@@ -136,7 +146,7 @@ export default function Departments() {
         loading={loading}
         emptyMessage="No departments yet — create the first one with + Add Department above."
         searchableKeys={[(r) => r.name, (r) => r.code, (r) => r.faculty_name]}
-        actions={canManage ? (row) => (
+        actions={canDelete ? (row) => (
           <span className="flex gap-2">
             <button
               onClick={() => setDeleteTarget(departments.find((d) => d.id === row.deptId) ?? null)}

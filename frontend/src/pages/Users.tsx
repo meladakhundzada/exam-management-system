@@ -51,6 +51,9 @@ export default function Users() {
   const [createForm, setCreateForm] = useState<CreateUserPayload>({
     full_name: '', email: '', password: '', role: 'exam_officer',
   });
+  // True on the first run of the search/role debounce effect (mount) —
+  // load(1) already ran, so that run must not fetch the page again.
+  const searchEffectFirstRun = useRef(true);
   // Student numbers for auto-generation (loaded once; null = list unavailable).
   const [studentNos, setStudentNos] = useState<string[] | null>(null);
   // True while the Student ID field still holds our auto-generated value
@@ -106,12 +109,21 @@ export default function Users() {
   }, [studentNos]);
 
   useEffect(() => {
+    // Skip the first run: load(1) already ran on mount, so debouncing
+    // here would fetch the same first page twice.
+    if (searchEffectFirstRun.current) { searchEffectFirstRun.current = false; return; }
     const t = setTimeout(() => { load(1); }, 400);
     return () => clearTimeout(t);
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [search, roleFilter]);
 
-  const needsDepartment = createForm.role === 'lecturer' || createForm.role === 'student' || createForm.role === 'department_head';
+  // Only lecturer/student accounts take a department here. A Department
+  // Head is linked to a department through their lecturers record only
+  // (backend/src/utils/scopes.js getDepartmentIdForUser) — POST /api/users
+  // ignores department_id for that role, so asking for one here would
+  // silently link nothing. Create the person as a Lecturer first, then
+  // change the role to Department Head in Edit.
+  const needsDepartment = createForm.role === 'lecturer' || createForm.role === 'student';
 
   const createUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,6 +241,11 @@ export default function Users() {
               {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
             </select>
           </label>
+          {createForm.role === 'department_head' && (
+            <p className="mt-2 text-xs text-slate-500">
+              A Department Head is linked to a department through their lecturers record, not here: create the person as a Lecturer in their department first, then change the role to Department Head in Edit.
+            </p>
+          )}
           <label className="mt-3 block text-sm font-medium">Phone (optional)
             <input value={createForm.phone ?? ''} onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })} className={inputCls} />
           </label>

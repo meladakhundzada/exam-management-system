@@ -18,8 +18,9 @@ try {
 const { query } = require('../config/db');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { param } = require('express-validator');
+const { param, body } = require('express-validator');
 const { studentGpa, calculateGpa } = require('../utils/gpa');
+const { hasUnpaidFees, admitCardBlockedMessage } = require('../utils/fees');
 const { getLecturerScope, studentInLecturerScope } = require('../utils/lecturerScope');
 const { getDepartmentIdForUser } = require('../utils/scopes');
 
@@ -152,6 +153,18 @@ router.get('/dashboard', async (req, res, next) => {
          GROUP BY d.name ORDER BY students DESC`, p);
       gradeDist = await query(
         `SELECT grade, count(*)::int AS count FROM results WHERE is_published AND ${ownSubjects} GROUP BY grade ORDER BY grade`, p);
+    } else if (req.user.role === 'invigilator') {
+      // Invigilators have no Reports remit and must never see
+      // system-wide totals (the /api/dashboard/stats endpoint scopes
+      // them to their assigned sessions instead): all-zero counts.
+      counts = await query(
+        `SELECT 0::int AS total_students, 0::int AS total_lecturers,
+                0::int AS total_departments, 0::int AS total_subjects,
+                0::int AS upcoming_exams, 0::int AS completed_exams,
+                0::int AS published_results, 0::int AS pending_marks,
+                0::int AS pending_complaints`);
+      byDept = await query('SELECT 1 WHERE FALSE');
+      gradeDist = await query('SELECT 1 WHERE FALSE');
     } else {
       counts = await query(
         `SELECT (SELECT count(*)::int FROM students WHERE status='active') AS total_students,
@@ -391,12 +404,24 @@ router.get('/admit-card/:studentId', param('studentId').isInt(), validate, async
         return res.status(403).json({ success: false, error: 'Admit card is not for one of your assigned subjects' });
       }
     }
+    // Admit cards are BLOCKED while any fee is unpaid (user's decision,
+    // 2026-11-30): no card is issued until dues are cleared. Checked
+    // here, before any PDF is generated, so every download path is gated.
+    const feesDue = await query(
+      `SELECT COALESCE(SUM(amount_due - amount_paid), 0)::float AS due FROM student_fees
+        WHERE student_id = $1 AND status IN ('unpaid','partial','overdue')`, [req.params.studentId]);
+    const due = feesDue.rows[0]?.due ?? 0;
+    if (hasUnpaidFees(due)) {
+      return res.status(403).json({ success: false, error: admitCardBlockedMessage(due) });
+    }
     const { rows } = await query(
-      `SELECT es.exam_date, es.start_time, es.end_time, sub.code, sub.title, er.name AS room, e.title AS exam_title
+      `SELECT es.exam_date, es.start_time, es.end_time, sub.code, sub.title, er.name AS room, e.title AS exam_title,
+              sa.seat_number AS seat
          FROM enrollments en JOIN exam_schedules es ON es.subject_id = en.subject_id AND es.exam_id = $2
          JOIN subjects sub ON sub.id = es.subject_id JOIN examinations e ON e.id = es.exam_id
          LEFT JOIN room_allocations ra ON ra.exam_schedule_id = es.id
          LEFT JOIN exam_rooms er ON er.id = ra.room_id
+         LEFT JOIN seat_assignments sa ON sa.exam_schedule_id = es.id AND sa.student_id = en.student_id
         WHERE en.student_id = $1 ORDER BY es.exam_date, es.start_time`, [req.params.studentId, exam_id]);
     const st = student.rows[0];
     const ref = buildAdmitCardRef(st.student_id, exam_id);
@@ -432,11 +457,15 @@ router.get('/admit-card/:studentId', param('studentId').isInt(), validate, async
     }
     doc.moveDown(0.5).fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('Examination schedule');
     if (rows.length) {
-      renderPdfTable(doc, ['Date', 'Time', 'Subject', 'Title', 'Room'],
-        rows.map((r) => [String(r.exam_date).slice(0, 10), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || 'Room TBA']));
+      renderPdfTable(doc, ['Date', 'Time', 'Subject', 'Title', 'Room', 'Seat'],
+        rows.map((r) => [String(r.exam_date).slice(0, 10), `${r.start_time}–${r.end_time}`, r.code, r.title, r.room || 'Room TBA', r.seat || 'Not assigned']));
     } else {
       doc.moveDown(0.5).fontSize(10).fillColor('#475569').text('No scheduled subjects found for this exam.');
     }
+    // Fees were checked before the PDF was started: a card is only issued
+    // when nothing is due (user's decision, 2026-11-30), so this line is
+    // always the cleared line.
+    doc.moveDown(0.5).fontSize(10).fillColor('#15803d').text('Fees cleared — no amount due.');
     doc.moveDown().fontSize(10).fillColor('#0f172a')
       .text('Bring this card and a valid ID to every examination. Arrive 30 minutes early.');
     drawSignatureLines(doc, ['Student signature', 'Controller of Examinations']);
@@ -492,7 +521,7 @@ router.get('/student/:studentId/result-pdf', param('studentId').isInt(), validat
 router.get('/notifications', async (req, res, next) => {
   try {
     const { rows } = await query(
-      `SELECT n.* FROM notifications n WHERE n.user_id = $1 OR n.role_id = (SELECT role_id FROM users WHERE id = $1) OR (n.user_id IS NULL AND n.role_id IS NULL)
+      `SELECT n.* FROM notifications n WHERE n.user_id = $1 OR n.created_by = $1 OR n.role_id = (SELECT role_id FROM users WHERE id = $1) OR (n.user_id IS NULL AND n.role_id IS NULL)
         ORDER BY n.created_at DESC LIMIT 50`, [req.user.id]);
     return res.json({ success: true, data: rows });
   } catch (err) { return next(err); }
@@ -502,7 +531,13 @@ router.get('/notifications', async (req, res, next) => {
 // (students.id); the student's users.id is resolved here and the scope is
 // checked. Lecturers cannot broadcast or target a role. Staff keep the
 // existing behaviour (broadcast / user_id / role_id).
-router.post('/notifications', requireRole('super_admin', 'exam_officer', 'lecturer'), async (req, res, next) => {
+router.post('/notifications', requireRole('super_admin', 'exam_officer', 'lecturer'),
+  [body('title').trim().isLength({ min: 1, max: 200 }),
+   body('message').trim().isLength({ min: 1 }),
+   body('type').optional().isIn(['info', 'exam', 'result', 'announcement', 'alert']),
+   body('role_id').optional().isInt({ min: 1 }),
+   body('user_id').optional().isInt({ min: 1 }),
+   body('student_id').optional().isInt({ min: 1 })], validate, async (req, res, next) => {
   try {
     const { title, message, type = 'announcement', role_id, user_id, student_id } = req.body;
     if (!title || !message) return res.status(400).json({ success: false, error: 'title and message are required' });
@@ -532,13 +567,16 @@ router.post('/notifications', requireRole('super_admin', 'exam_officer', 'lectur
 // ---- Audit logs (super_admin only) -----------------------------------------
 router.get('/audit-logs', requireRole('super_admin'), async (req, res, next) => {
   try {
-    const { page = 1, limit = 50 } = req.query;
-    const offset = (Number(page) - 1) * Number(limit);
+    // Clamp page/limit: an unvalidated limit (e.g. ?limit=abc → NaN)
+    // used to reach Postgres as LIMIT NaN and fail the request with a 500.
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = (page - 1) * limit;
     const total = await query('SELECT count(*)::int AS n FROM audit_logs');
     const { rows } = await query(
       `SELECT a.*, u.full_name AS user_name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
-        ORDER BY a.created_at DESC LIMIT $1 OFFSET $2`, [Number(limit), offset]);
-    return res.json({ success: true, data: rows, pagination: { page: Number(page), limit: Number(limit), total: total.rows[0].n } });
+        ORDER BY a.created_at DESC LIMIT $1 OFFSET $2`, [limit, offset]);
+    return res.json({ success: true, data: rows, pagination: { page, limit, total: total.rows[0].n } });
   } catch (err) { return next(err); }
 });
 

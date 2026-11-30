@@ -382,7 +382,7 @@ export function normalizeResultRow(raw: Record<string, unknown>): ResultRow {
     subjectCode: String(raw.subject_code ?? ''),
     subjectName: String(raw.subject_title ?? ''),
     marksObtained: Number(raw.obtained_marks ?? 0),
-    totalMarks: 100,
+    totalMarks: Number(raw.total_marks ?? 100),
     grade: String(raw.grade ?? ''),
     gradePoint: Number(raw.grade_point ?? 0),
     gpa: raw.gpa == null ? null : Number(raw.gpa),

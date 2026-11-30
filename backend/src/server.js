@@ -48,6 +48,7 @@ app.use('/api/departments', require('./routes/departments'));
 app.use('/api/subjects', require('./routes/subjects'));
 app.use('/api/reports', require('./routes/reports'));
 app.use('/api/payments', require('./routes/payments'));
+app.use('/api/class-attendance', require('./routes/attendance'));
 
 // Reference data used by the frontend forms (faculties, departments,
 // academic years, semesters, subjects, grade scales). Read-only for staff,

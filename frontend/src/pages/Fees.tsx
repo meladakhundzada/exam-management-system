@@ -22,6 +22,15 @@ const PAYMENT_METHODS = [
 
 const inputCls = 'mt-1 w-full rounded-lg border px-3 py-2 dark:border-slate-600 dark:bg-slate-900';
 
+// pg DATE columns arrive as ISO strings ("2026-11-25T00:00:00.000Z").
+// Show them as a plain date, and feed <input type="date"> the YYYY-MM-DD
+// it needs — the raw ISO string leaves a date input blank.
+const dateOnly = (v?: string | null) => (v ? String(v).slice(0, 10) : '');
+const displayDate = (v?: string | null) => {
+  const d = dateOnly(v);
+  return d ? new Date(`${d}T00:00:00`).toLocaleDateString() : '—';
+};
+
 // --- Refunds (with authorization) -----------------------------------------
 // One row of the GET /api/fees/refunds approval queue: the refund request
 // plus the original payment, student and fee it belongs to.
@@ -207,7 +216,7 @@ export default function Fees() {
     e.preventDefault();
     if (!assignForm.fee_type_id) { setFormError('Choose a fee type.'); return; }
     if (assignForm.target === 'student' && !assignForm.student_id) { setFormError('Enter a student number (e.g. 001).'); return; }
-    if (assignForm.target === 'department' && !assignForm.department_id) { setFormError('Enter a department ID.'); return; }
+    if (assignForm.target === 'department' && !assignForm.department_id) { setFormError('Choose a department.'); return; }
     setSaving(true);
     try {
       const payload: Parameters<typeof feesApi.assign>[0] = {
@@ -245,6 +254,16 @@ export default function Fees() {
         note: payForm.note || undefined,
       });
       setLastPayment(data.data.payment);
+      // The receipt / "Balance remaining" in the modal must use the
+      // fee AFTER this payment — the pre-payment payTarget balance is
+      // stale the moment the payment lands.
+      const updatedFee = data.data.fee;
+      setPayTarget((prev) => (prev ? {
+        ...prev,
+        amount_paid: Number(updatedFee.amount_paid),
+        balance: Number(updatedFee.amount_due) - Number(updatedFee.amount_paid),
+        status: updatedFee.status,
+      } : prev));
       setNotice(`Payment recorded. Receipt ${data.data.payment.receipt_no}.`);
       setFormError(null);
       await loadStaff();
@@ -266,7 +285,7 @@ export default function Fees() {
       <tr><td><strong>Fee</strong></td><td>${fee.fee_type_name}</td></tr>
       <tr><td><strong>Amount paid</strong></td><td>${formatAfn(payment.amount)}</td></tr>
       <tr><td><strong>Method</strong></td><td>${payment.payment_method}</td></tr>
-      <tr><td><strong>Date</strong></td><td>${payment.payment_date}</td></tr>
+      <tr><td><strong>Date</strong></td><td>${displayDate(payment.payment_date)}</td></tr>
       <tr><td><strong>Balance remaining</strong></td><td>${formatAfn(fee.balance)}</td></tr>
       </table><hr><p>Keep this receipt as proof of payment.</p>
       <script>window.onload = () => window.print();</script>
@@ -417,7 +436,7 @@ export default function Fees() {
     return (
       <div className="rounded-xl bg-white p-8 shadow-card dark:bg-slate-800">
         <h1 className="text-xl font-bold">Access denied</h1>
-        <p className="mt-2 text-sm text-slate-500">Fees are managed by the Super Admin and Examination Officer. Students see only their own fees.</p>
+        <p className="mt-2 text-sm text-slate-500">Fees are managed by the Super Admin, Examination Officer and Finance Officer. Students see only their own fees.</p>
       </div>
     );
   }
@@ -535,8 +554,11 @@ export default function Fees() {
               <input value={assignForm.student_id} onChange={(e) => setAssignForm({ ...assignForm, student_id: e.target.value })} placeholder="e.g. 001" className={inputCls} />
             </label>
           ) : (
-            <label className="mt-3 block text-sm font-medium">Department ID
-              <input type="number" min={1} value={assignForm.department_id} onChange={(e) => setAssignForm({ ...assignForm, department_id: e.target.value })} className={inputCls} />
+            <label className="mt-3 block text-sm font-medium">Department
+              <select value={assignForm.department_id} onChange={(e) => setAssignForm({ ...assignForm, department_id: e.target.value })} className={inputCls}>
+                <option value="">Choose a department…</option>
+                {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
             </label>
           )}
           <div className="grid grid-cols-2 gap-3">
@@ -580,14 +602,14 @@ export default function Fees() {
                 <tbody>
                   {profile.fees.map((f) => (
                     <tr key={f.id} className="border-b align-top last:border-0">
-                      <td className="px-2 py-2 font-medium">{f.fee_type_name}<span className="block text-xs font-normal text-slate-500">{f.student_name} ({f.student_id})</span></td>
+                      <td className="px-2 py-2 font-medium">{f.fee_type_name}<span className="block text-xs font-normal text-slate-500">{f.student_name} ({profileId.trim()})</span></td>
                       <td className="px-2 py-2">{formatAfn(f.amount_due)}</td>
                       <td className="px-2 py-2">{formatAfn(f.amount_paid)}</td>
                       <td className="px-2 py-2 font-semibold">{formatAfn(f.balance)}</td>
                       <td className="px-2 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_BADGE[f.display_status]}`}>{f.display_status.toUpperCase()}</span></td>
                       <td className="px-2 py-2 text-xs">
                         {(f.payments ?? []).map((p) => (
-                          <p key={p.id}>{p.receipt_no} — {formatAfn(p.amount)} · {p.payment_method} · {p.payment_date}</p>
+                          <p key={p.id}>{p.receipt_no} — {formatAfn(p.amount)} · {p.payment_method} · {displayDate(p.payment_date)}</p>
                         ))}
                         {!(f.payments ?? []).length && <span className="text-slate-500">No payments yet.</span>}
                       </td>
@@ -653,14 +675,14 @@ export default function Fees() {
               {payments.map((p) => (
                 <tr key={p.id} className="border-b last:border-0">
                   <td className="px-2 py-3 font-medium">{p.receipt_no}</td>
-                  <td className="px-2 py-3">{p.payment_date}</td>
+                  <td className="px-2 py-3">{displayDate(p.payment_date)}</td>
                   <td className="px-2 py-3">{p.student_name}<span className="block text-xs text-slate-500">{p.student_no}</span></td>
                   <td className="px-2 py-3">{p.fee_type_name}</td>
                   <td className="px-2 py-3">{p.payment_method}</td>
                   <td className="px-2 py-3 font-semibold">{formatAfn(p.amount)}</td>
                   <td className="px-2 py-3">{p.received_by_name ?? '—'}</td>
                   <td className="px-2 py-3">
-                    <button onClick={() => setEditingPayment({ id: p.id, amount: String(p.amount), payment_method: p.payment_method, payment_date: p.payment_date, note: p.note ?? '' })} className="text-navy-600 hover:underline">Correct</button>
+                    <button onClick={() => setEditingPayment({ id: p.id, amount: String(p.amount), payment_method: p.payment_method, payment_date: dateOnly(p.payment_date), note: p.note ?? '' })} className="text-navy-600 hover:underline">Correct</button>
                     {p.amount > 0 && <button onClick={() => openRefund(p)} className="ml-3 text-navy-600 hover:underline">Request refund</button>}
                   </td>
                 </tr>
@@ -671,7 +693,10 @@ export default function Fees() {
         </div>
       </div>
 
-      {canApproveRefunds && (
+      {/* Refund queue: every staff member can see it (Finance requests
+          refunds too and needs to track the outcome); only the Super
+          Admin / Examination Officer can approve or reject. */}
+      {(
         <div className="rounded-xl bg-white p-5 shadow-card dark:bg-slate-800">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-lg font-bold">Refund approvals</h2>
@@ -679,7 +704,7 @@ export default function Fees() {
               {refunds.filter((r) => r.status === 'pending').length} pending
             </span>
           </div>
-          <p className="mt-1 text-sm text-slate-500">Refunds need your approval before any money moves. Approving posts a reversal payment (new receipt) and updates the student&apos;s fee totals; rejecting changes nothing.</p>
+          <p className="mt-1 text-sm text-slate-500">Refunds need approval before any money moves. Approving posts a reversal payment (new receipt) and updates the student&apos;s fee totals; rejecting changes nothing.{!canApproveRefunds && ' Only the Super Admin or Examination Officer can approve or reject.'}</p>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead><tr className="border-b text-slate-500"><th className="px-2 py-3">Student</th><th className="px-2 py-3">Original payment</th><th className="px-2 py-3">Refund</th><th className="px-2 py-3">Reason</th><th className="px-2 py-3">Requested by</th><th className="px-2 py-3">Status</th><th className="px-2 py-3">Action</th></tr></thead>
@@ -696,11 +721,14 @@ export default function Fees() {
                       {r.authorized_by_name && <span className="block text-xs text-slate-500">by {r.authorized_by_name}</span>}
                     </td>
                     <td className="px-2 py-3">
-                      {r.status === 'pending' && (
+                      {r.status === 'pending' && canApproveRefunds && (
                         <span className="flex gap-3">
                           <button onClick={() => decideRefund(r, true)} disabled={saving} className="font-semibold text-emerald-600 hover:underline disabled:opacity-50">Approve</button>
                           <button onClick={() => decideRefund(r, false)} disabled={saving} className="font-semibold text-red-600 hover:underline disabled:opacity-50">Reject</button>
                         </span>
+                      )}
+                      {r.status === 'pending' && !canApproveRefunds && (
+                        <span className="text-slate-500">Awaiting Super Admin</span>
                       )}
                     </td>
                   </tr>
@@ -784,7 +812,7 @@ export default function Fees() {
               <div className="mt-4 rounded-lg border p-4 text-sm">
                 <p className="font-bold">Receipt {lastPayment.receipt_no}</p>
                 <p>{payTarget.student_name} — {payTarget.fee_type_name}</p>
-                <p>Amount: {formatAfn(lastPayment.amount)} · Method: {lastPayment.payment_method} · Date: {lastPayment.payment_date}</p>
+                <p>Amount: {formatAfn(lastPayment.amount)} · Method: {lastPayment.payment_method} · Date: {displayDate(lastPayment.payment_date)}</p>
                 <button type="button" onClick={() => lastPayment && printReceipt(lastPayment, payTarget)} className="mt-3 rounded-lg border px-4 py-2 text-sm">Print receipt</button>
               </div>
             )}

@@ -75,6 +75,10 @@ export default function Timetable() {
           new Set((data.data as unknown as Array<{ id: number }>).map((s) => Number(s.id))),
         ))
         .catch(() => setMySubjectIds(new Set()));
+    } else if (isLecturer) {
+      // Lecturer with no linked profile: fail closed with an empty scope
+      // instead of leaving it null (which used to show every subject).
+      setMySubjectIds(new Set());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -106,7 +110,14 @@ export default function Timetable() {
     }
   };
 
-  const schedules = (exam?.schedules ?? []).filter(
+  // GET /api/exams/:id does NOT scope schedules for students (it does
+  // for lecturers, department heads and invigilators), so this filter is
+  // the only thing keeping a student from seeing other classes' exams.
+  // While the enrolment/subject scope is still loading (null), show
+  // nothing — the old code fell through to the full timetable.
+  const scopeLoading = (isStudent && enrolledSubjectIds === null)
+    || (isLecturer && mySubjectIds === null);
+  const schedules = scopeLoading ? [] : (exam?.schedules ?? []).filter(
     (s) => (!isStudent || !enrolledSubjectIds || enrolledSubjectIds.has(Number(s.subject_id)))
       && (!isLecturer || !mySubjectIds || mySubjectIds.has(Number(s.subject_id))),
   );
@@ -161,7 +172,9 @@ export default function Timetable() {
               {exam.exam_type ? ` · ${exam.exam_type}` : ''} · Status: {exam.status ?? '—'}
             </p>
           </div>
-          {schedules.length === 0 ? (
+          {scopeLoading ? (
+            <p className="px-4 py-10 text-center text-sm text-slate-500">Loading your timetable…</p>
+          ) : schedules.length === 0 ? (
             <p className="px-4 py-10 text-center text-sm text-slate-500">
               {isStudent
                 ? 'None of your enrolled subjects are scheduled in this examination yet.'

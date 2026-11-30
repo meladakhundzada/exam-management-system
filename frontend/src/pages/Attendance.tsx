@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  examsApi, studentsApi, attendanceApi, subjectsApi,
+  examsApi, studentsApi, attendanceApi, subjectsApi, marksApi,
   apiErrorMessage,
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -77,6 +77,10 @@ export default function Attendance() {
   const [roomId, setRoomId] = useState('');
   const [rooms, setRooms] = useState<Array<{ id: number; name: string }>>([]);
   const [addStudentId, setAddStudentId] = useState('');
+  // Students enrolled in the selected schedule's subject (from the marks
+  // roster). null = unknown — the roster call is forbidden for
+  // invigilators / exam controllers, who keep the full list as before.
+  const [enrolledIds, setEnrolledIds] = useState<Set<number> | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -111,6 +115,11 @@ export default function Attendance() {
           setMySubjectCodes(new Set(rows.map((s) => String(s.code))));
         })
         .catch(() => { setMySubjectIds(new Set()); setMySubjectCodes(new Set()); });
+    } else if (isLecturer) {
+      // Lecturer with no linked profile: fail closed with empty scopes
+      // instead of leaving them null (which used to show every schedule).
+      setMySubjectIds(new Set());
+      setMySubjectCodes(new Set());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -121,6 +130,8 @@ export default function Attendance() {
     setRows([]);
     setUnmatched([]);
     setSchedules([]);
+    setRoomId('');
+    setEnrolledIds(null);
     if (!id) return;
     try {
       const { data } = await examsApi.get(id);
@@ -137,6 +148,8 @@ export default function Attendance() {
     setScheduleId(id);
     setRows([]);
     setUnmatched([]);
+    setRoomId('');
+    setEnrolledIds(null);
     if (!id) return;
     try {
       const { data } = await attendanceApi.get(Number(id));
@@ -157,7 +170,25 @@ export default function Attendance() {
       });
       setRows(editable);
       setUnmatched(missing);
+      // Keep the room already recorded on these rows: saving without
+      // re-picking it used to overwrite room_id with null on every save.
+      const recordedRoom = raw.find((r) => r.room_id != null)?.room_id;
+      if (recordedRoom != null) setRoomId(String(recordedRoom));
       setError(null);
+      // Restrict "Add student" to students enrolled in this subject
+      // (marks roster). The backend attendance upsert does not check
+      // enrolment, so without this any student could be recorded here.
+      // Roles that cannot call the roster (invigilator, exam controller)
+      // keep the full list — the backend still accepts their rows.
+      const schedule = schedules.find((s) => String(s.id) === id);
+      if (schedule?.subject_id != null) {
+        marksApi.roster(examId, String(schedule.subject_id)).then(
+          ({ data: roster }) => setEnrolledIds(new Set(
+            (roster.data as unknown as Array<{ student_pk: number }>).map((r) => Number(r.student_pk)),
+          )),
+          () => setEnrolledIds(null),
+        );
+      }
     } catch (err) {
       setError(apiErrorMessage(err));
     }
@@ -204,9 +235,17 @@ export default function Attendance() {
     || (isLecturer && mySubjectIds !== null && selectedSchedule != null && isMySchedule(selectedSchedule));
   // Re-apply the lecturer filter at render time too: the schedule list
   // may have loaded before the lecturer's subjects finished loading.
-  const visibleSchedules = isLecturer && mySubjectIds
-    ? schedules.filter(isMySchedule)
+  // While the lecturer's subjects are still loading (mySubjectIds null)
+  // show nothing — the old code fell through to the unfiltered list and
+  // briefly exposed every lecturer's schedules.
+  const visibleSchedules = isLecturer
+    ? (mySubjectIds ? schedules.filter(isMySchedule) : [])
     : schedules;
+  // "Add student" offers only enrolled students once the roster has
+  // loaded (enrolledIds null = roster unavailable for this role: full list).
+  const addableStudents = enrolledIds
+    ? students.filter((s) => enrolledIds.has(s.id))
+    : students;
   const present = rows.filter((r) => r.status === 'present').length;
   const absent = rows.filter((r) => r.status === 'absent').length;
   const late = rows.filter((r) => r.status === 'late').length;
@@ -276,10 +315,13 @@ export default function Attendance() {
               <label className="text-sm font-medium">Add student
                 <select value={addStudentId} onChange={(e) => setAddStudentId(e.target.value)} className={`${inputCls} w-72 max-w-full`}>
                   <option value="">Choose a student…</option>
-                  {students.map((s) => <option key={s.id} value={s.id}>{s.full_name} ({s.student_id})</option>)}
+                  {addableStudents.map((s) => <option key={s.id} value={s.id}>{s.full_name} ({s.student_id})</option>)}
                 </select>
               </label>
               <button onClick={addStudent} disabled={!addStudentId} className="rounded-lg border px-4 py-2 text-sm disabled:opacity-50">+ Add to list</button>
+              {enrolledIds !== null && addableStudents.length === 0 && (
+                <p className="w-full text-sm text-slate-500">No students are enrolled in this subject yet, so there is nobody to add.</p>
+              )}
               <button onClick={save} disabled={saving || rows.length === 0} className="ml-auto rounded-lg bg-navy-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
                 {saving ? 'Saving…' : `Save attendance (${rows.length})`}
               </button>

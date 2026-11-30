@@ -36,6 +36,7 @@ export default function Notifications() {
   const [form, setForm] = useState({ title: '', message: '', type: 'announcement' as NotificationItem['type'] });
   const [studentId, setStudentId] = useState('');
   const [students, setStudents] = useState<Array<{ id: number; full_name: string; student_id: string }>>([]);
+  const [studentsLoaded, setStudentsLoaded] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -60,7 +61,8 @@ export default function Notifications() {
     if (!isLecturer) return;
     studentsApi.list({ limit: 500 })
       .then(({ data }) => setStudents(data.data as unknown as Array<{ id: number; full_name: string; student_id: string }>))
-      .catch(() => setStudents([]));
+      .catch(() => setStudents([]))
+      .finally(() => setStudentsLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLecturer]);
 
@@ -106,14 +108,14 @@ export default function Notifications() {
     { key: 'title', header: 'Title', sortable: true, accessor: (r) => r.title },
     { key: 'message', header: 'Message', accessor: (r) => r.message },
     {
-      key: 'type', header: 'Type', accessor: (r) => r.type,
-      render: (r) => <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${TYPE_BADGE[r.type]}`}>{TYPE_LABELS[r.type]}</span>,
+      key: 'type', header: 'Type', accessor: (r) => TYPE_LABELS[r.type] ?? r.type,
+      render: (r) => <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${TYPE_BADGE[r.type] ?? TYPE_BADGE.info}`}>{TYPE_LABELS[r.type] ?? r.type}</span>,
     },
     { key: 'created', header: 'Sent', sortable: true, accessor: (r) => String(r.created_at).slice(0, 16).replace('T', ' ') },
-    {
-      key: 'read', header: 'Read', accessor: (r) => (r.is_read ? 'Yes' : 'No'),
-      render: (r) => <span className="text-xs">{r.is_read ? '✓ Read' : 'Unread'}</span>,
-    },
+    // No Read column: the backend has no mark-as-read endpoint and
+    // is_read is a single shared flag on the notification row, so it can
+    // never become true per user — a "Read" column would say "Unread"
+    // forever and an "Unread" filter would match everything.
   ];
 
   return (
@@ -145,6 +147,11 @@ export default function Notifications() {
                   <option value="">Choose one of your students…</option>
                   {students.map((s) => <option key={s.id} value={s.id}>{s.full_name} ({s.student_id})</option>)}
                 </select>
+                {studentsLoaded && students.length === 0 && (
+                  <span className="mt-1 block text-xs font-normal text-slate-500">
+                    No students are assigned to you yet, so there is nobody to message — ask the Examination Office to assign your subjects/students.
+                  </span>
+                )}
               </label>
             ) : (
               <p className="self-end text-xs text-slate-500">Audience: everyone (broadcast). Per-user / per-role targeting is not offered in this form.</p>
@@ -168,7 +175,6 @@ export default function Notifications() {
         emptyMessage="No notifications yet."
         searchableKeys={[(r) => r.title, (r) => r.message]}
         filters={[
-          { label: 'Unread', value: 'unread', test: (r) => !r.is_read },
           { label: 'Announcements', value: 'announcement', test: (r) => r.type === 'announcement' },
           { label: 'Alerts', value: 'alert', test: (r) => r.type === 'alert' },
         ]}

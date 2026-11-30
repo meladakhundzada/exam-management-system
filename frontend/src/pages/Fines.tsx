@@ -26,6 +26,10 @@ export interface Fine {
   waived_by_name?: string | null;
   created_by_name?: string | null;
   paid_at?: string | null;
+  // Set by POST /fines/:id/pay (migration 009): a fine payment DOES get
+  // a receipt (REC-YYYY-NNNN, shared fee_receipt_seq) and a method.
+  receipt_no?: string | null;
+  payment_method?: string | null;
   created_at: string;
 }
 
@@ -69,7 +73,8 @@ const finesApi = {
   create: (payload: CreateFinePayload) =>
     api.post<ApiResponse<Fine>>('/fines', payload),
   waive: (id: number) => api.post<ApiResponse<Fine>>(`/fines/${id}/waive`),
-  pay: (id: number) => api.post<ApiResponse<Fine>>(`/fines/${id}/pay`),
+  pay: (id: number, payload?: { payment_method?: string }) =>
+    api.post<ApiResponse<Fine>>(`/fines/${id}/pay`, payload ?? {}),
 };
 
 const STATUS_BADGE: Record<string, string> = {
@@ -78,6 +83,13 @@ const STATUS_BADGE: Record<string, string> = {
   paid: 'bg-emerald-100 text-emerald-700',
   waived: 'bg-slate-200 text-slate-600',
 };
+
+const PAYMENT_METHODS = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'bank', label: 'Bank transfer' },
+  { value: 'mobile_money', label: 'Mobile money' },
+  { value: 'other', label: 'Other' },
+];
 
 const inputCls = 'mt-1 w-full rounded-lg border px-3 py-2 dark:border-slate-600 dark:bg-slate-900';
 
@@ -104,6 +116,10 @@ export default function Fines() {
   const [deptFilter, setDeptFilter] = useState('');
 
   const [form, setForm] = useState({ student_id: '', fee_type_id: '', reason: '', amount: '', due_date: '' });
+  // Method recorded when a fine is marked paid (backend accepts it and
+  // defaults to cash; without this the method was always cash and the
+  // issued receipt number was never shown to anyone).
+  const [payMethod, setPayMethod] = useState('cash');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -204,8 +220,8 @@ export default function Fines() {
     if (!window.confirm(`Mark this fine of ${formatAfn(fine.amount)} for ${fine.student_name} as paid in full? A receipt will be issued for this fine payment.`)) return;
     setSaving(true);
     try {
-      await finesApi.pay(fine.id);
-      setNotice(`Fine for ${fine.student_name} marked paid.`);
+      const { data } = await finesApi.pay(fine.id, { payment_method: payMethod });
+      setNotice(`Fine for ${fine.student_name} marked paid${data.data.receipt_no ? `. Receipt ${data.data.receipt_no}.` : '.'}`);
       setFormError(null);
       await load();
     } catch (err) { setFormError(apiErrorMessage(err)); } finally { setSaving(false); }
@@ -306,6 +322,11 @@ export default function Fines() {
             <option value="">All departments</option>
             {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
+          <label className="text-sm text-slate-500">Method when marking paid
+            <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className="ml-2 rounded-lg border px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900">
+              {PAYMENT_METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+            </select>
+          </label>
         </div>
         <div className="mt-4 overflow-x-auto">
           <table className="w-full min-w-[820px] text-left text-sm">
@@ -327,7 +348,7 @@ export default function Fines() {
                         <button onClick={() => waiveFine(f)} disabled={saving} className="text-navy-600 hover:underline disabled:opacity-50">Waive</button>
                       </span>
                     )}
-                    {f.status === 'paid' && <span className="text-xs text-slate-500">Paid{f.paid_at ? ` ${new Date(f.paid_at).toLocaleDateString()}` : ''}</span>}
+                    {f.status === 'paid' && <span className="text-xs text-slate-500">Paid{f.paid_at ? ` ${new Date(f.paid_at).toLocaleDateString()}` : ''}{f.receipt_no ? ` · ${f.receipt_no}` : ''}</span>}
                     {f.status === 'waived' && <span className="text-xs text-slate-500">Waived</span>}
                   </td>
                 </tr>

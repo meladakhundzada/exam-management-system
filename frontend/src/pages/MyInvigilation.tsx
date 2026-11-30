@@ -10,12 +10,11 @@ import { useAuth } from '../context/AuthContext';
 // NOTE (coordinator): this page is not wired into App.tsx / Sidebar.tsx
 // yet — those files belong to the coordinator. Suggested wiring:
 //   Route: <Route path="/my-invigilation" element={<MyInvigilation />} />
-//   Sidebar (LECTURER, plus INVIGILATOR once that role exists in the
-//   frontend): { to: '/my-invigilation', label: 'My Invigilation', icon: '👁️' }
-//   AuthContext: the frontend has no INVIGILATOR role yet (ROLE_MAP /
-//   ROLE_ROUTES / ROLE_LABELS) — add it there when the role is introduced,
-//   and add '/my-invigilation' to its routes. Until then a user with the
-//   backend 'invigilator' role is recognised here by role string.
+//   Sidebar (LECTURER, INVIGILATOR): { to: '/my-invigilation',
+//     label: 'My Invigilation', icon: '👁️' }
+//   AuthContext: ROLE_ROUTES already lists '/my-invigilation' for
+//   INVIGILATOR, and ROLE_MAP normalises the backend 'invigilator'
+//   role to 'INVIGILATOR' — so hasRole('INVIGILATOR') below works.
 // New endpoints are called with fetch (not services/api.ts) because the
 // API service file is owned by the coordinator.
 
@@ -71,15 +70,21 @@ const fmtDate = (d: string) => String(d).slice(0, 10);
 const fmtTime = (t: string) => String(t).slice(0, 5);
 
 export default function MyInvigilation() {
-  const { user, hasRole } = useAuth();
-  // The frontend role map has no INVIGILATOR entry yet; recognise the
-  // backend role by its raw string so the page works once the role exists.
-  const isInvigilator = hasRole('LECTURER', 'SUPER_ADMIN', 'EXAM_OFFICER')
-    || String(user?.role ?? '') === 'invigilator';
+  const { hasRole } = useAuth();
+  // AuthContext normalises the backend 'invigilator' role to
+  // 'INVIGILATOR' (ROLE_MAP), so hasRole('INVIGILATOR') is the check —
+  // comparing user.role to the lowercase backend string never matched,
+  // and an invigilator-role user was told this page was not for them.
+  // Lecturers, officers, admins and the Examination Controller see it
+  // too when they invigilate a session.
+  const isInvigilator = hasRole('LECTURER', 'SUPER_ADMIN', 'EXAM_OFFICER', 'EXAM_CONTROLLER', 'INVIGILATOR');
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessionId, setSessionId] = useState('');
   const [incidents, setIncidents] = useState<IncidentRow[]>([]);
-  const [seated, setSeated] = useState<SeatingRow[]>([]);
+  // Students offered in the incident picker: registered students for
+  // the session's exam (seating assignments are only a fallback — see
+  // loadSession).
+  const [incidentStudents, setIncidentStudents] = useState<SeatingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -92,7 +97,15 @@ export default function MyInvigilation() {
       setLoading(true);
       try {
         const rows = await apiFetch<SessionRow[]>('/exams/invigilator/my-sessions');
-        setSessions(rows);
+        // The endpoint joins room_allocations, so a session with
+        // several allocated rooms comes back once per room — dedupe
+        // by session id or the same session lists several times.
+        const seen = new Set<number>();
+        setSessions(rows.filter((s) => {
+          if (seen.has(s.id)) return false;
+          seen.add(s.id);
+          return true;
+        }));
         setError(null);
       } catch (err) {
         setError(apiErrorMessage(err));
@@ -105,18 +118,40 @@ export default function MyInvigilation() {
   const loadSession = async (id: string) => {
     setSessionId(id);
     setIncidents([]);
-    setSeated([]);
+    setIncidentStudents([]);
     if (!id) return;
     try {
       const session = sessions.find((s) => String(s.id) === id);
-      const [inc, seats] = await Promise.all([
+      // Incidents and the student list load independently: a seating
+      // fetch that 403s (a lecturer assigned only as invigilator does
+      // not own the subject, so GET /seating refuses them) used to
+      // fail the whole Promise.all and hide the incident reports too.
+      const [inc, students] = await Promise.all([
         apiFetch<IncidentRow[]>(`/exams/schedules/${id}/incidents`),
-        session
-          ? apiFetch<SeatingRow[]>(`/exams/schedules/${id}/seating`)
-          : Promise.resolve([] as SeatingRow[]),
+        (async (): Promise<SeatingRow[]> => {
+          // The incident picker needs the students of this session.
+          // Registered students for the exam are the right list;
+          // seating assignments are only a fallback — they are empty
+          // until seats are assigned, which used to leave the picker
+          // empty and made filing an incident against a student
+          // impossible.
+          if (session) {
+            try {
+              const regs = await apiFetch<Array<{ student_id: number; student_no: string; full_name: string }>>(
+                `/exams/${session.exam_id}/registrations?limit=500`,
+              );
+              return regs.map((r) => ({ student_id: r.student_id, student_no: r.student_no, student_name: r.full_name }));
+            } catch { /* fall through to the seating list */ }
+          }
+          try {
+            return await apiFetch<SeatingRow[]>(`/exams/schedules/${id}/seating`);
+          } catch {
+            return [];
+          }
+        })(),
       ]);
       setIncidents(inc);
-      setSeated(seats);
+      setIncidentStudents(students);
       setError(null);
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -199,9 +234,12 @@ export default function MyInvigilation() {
             <label className="text-sm font-medium">Student (optional)
               <select value={incidentStudentId} onChange={(e) => setIncidentStudentId(e.target.value)} className="mt-1 block w-64 max-w-full rounded-lg border px-3 py-2 dark:border-slate-600 dark:bg-slate-900">
                 <option value="">—</option>
-                {seated.map((s) => <option key={s.student_id} value={s.student_id}>{s.student_name} ({s.student_no})</option>)}
+                {incidentStudents.map((s) => <option key={s.student_id} value={s.student_id}>{s.student_name} ({s.student_no})</option>)}
               </select>
             </label>
+            {incidentStudents.length === 0 && (
+              <p className="text-sm text-slate-500">No students registered for this examination yet, so no student can be picked for the report — file it without a student, or register students first.</p>
+            )}
             <label className="grow text-sm font-medium">Description
               <input value={incidentDescription} onChange={(e) => setIncidentDescription(e.target.value)} placeholder="What happened?" className="mt-1 block w-full rounded-lg border px-3 py-2 dark:border-slate-600 dark:bg-slate-900" />
             </label>

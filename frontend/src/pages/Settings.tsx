@@ -51,6 +51,7 @@ export default function Settings() {
   const changePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pwForm.next.length < 8) { setPwError('The new password must be at least 8 characters.'); return; }
+    if (pwForm.next === pwForm.current) { setPwError('The new password must be different from the current password.'); return; }
     if (pwForm.next !== pwForm.confirm) { setPwError('The new passwords do not match.'); return; }
     setPwSaving(true);
     try {
@@ -79,6 +80,9 @@ export default function Settings() {
     e.preventDefault();
     if (!editing) return;
     if (editForm.max < editForm.min) { setEditError('Max marks must be at least min marks.'); return; }
+    // The number inputs carry min/max attributes, but typed values can
+    // still exceed them — check here so the backend does not 400.
+    if (editForm.min < 0 || editForm.max > 100) { setEditError('Min and max marks must be between 0 and 100.'); return; }
     if (editForm.point < 0 || editForm.point > 4) { setEditError('Grade point must be between 0 and 4.'); return; }
     setEditSaving(true);
     try {

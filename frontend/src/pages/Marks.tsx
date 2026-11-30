@@ -47,6 +47,7 @@ export default function Marks() {
   // Correction requests for approved marks (locked — they can only change
   // through the correction flow, POST /api/marks/:id/corrections).
   const [correctionFor, setCorrectionFor] = useState<string | null>(null);
+  const [correctionTotal, setCorrectionTotal] = useState(100);
   const [correctionValue, setCorrectionValue] = useState('');
   const [correctionReason, setCorrectionReason] = useState('');
   const [pendingCorrections, setPendingCorrections] = useState<Set<string>>(new Set());
@@ -67,13 +68,22 @@ export default function Marks() {
         )),
         () => setMySubjectIds(new Set()),
       );
+    } else if (isLecturer) {
+      // Lecturer with no linked lecturer profile: fail closed with an
+      // empty scope instead of leaving mySubjectIds null forever (which
+      // used to leave the subject picker showing every subject).
+      setMySubjectIds(new Set());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Subjects scheduled for the selected exam (GET /api/exams/:id).
+  // While the lecturer's own subjects are still loading (mySubjectIds
+  // null), show nothing: the unfiltered list used to expose every
+  // lecturer's subjects in the picker and could auto-select one of them.
   useEffect(() => {
     if (!selectedExamId) { setSchedules([]); setSelectedSubjectId(''); return; }
+    if (isLecturer && mySubjectIds === null) { setSchedules([]); setSelectedSubjectId(''); return; }
     examsApi.get(selectedExamId).then(
       ({ data }) => {
         const raw = data.data as unknown as Record<string, unknown>;
@@ -135,8 +145,11 @@ export default function Marks() {
     if (!selectedExam || !selectedSubjectId) return 'Choose an exam and a subject first.';
     for (const r of rows) {
       if (r.marksObtained === null) return `Enter a mark for ${r.studentName} (${r.studentNo}), or 0 for absent-with-mark.`;
-      if (r.marksObtained < 0 || r.marksObtained > 100) {
-        return `${r.studentName}: marks must be between 0 and 100.`;
+      // Cap against this row's own total, not a hardcoded 100: a mark
+      // created with a different total would otherwise be accepted here
+      // and then silently skipped by POST /marks/bulk.
+      if (r.marksObtained < 0 || r.marksObtained > r.totalMarks) {
+        return `${r.studentName}: marks must be between 0 and ${r.totalMarks}.`;
       }
     }
     return null;
@@ -211,10 +224,19 @@ export default function Marks() {
       // Only submitted marks can be approved — drafts must be submitted first.
       const targets = rows.filter((r) => r.status === 'submitted' && r.markId);
       if (!targets.length) { setError('No marks awaiting approval.'); return; }
-      await Promise.all(targets.map((r) => marksApi.approve(r.markId!)));
-      setNotice('Marks approved. Grades and GPA will be calculated on publication.');
-      setConfirmApprove(false);
+      // allSettled, not Promise.all: one mark failing (e.g. it changed
+      // state while approving) must not hide the ones that succeeded,
+      // and the roster must be reloaded either way so the table shows
+      // what actually happened.
+      const settled = await Promise.allSettled(targets.map((r) => marksApi.approve(r.markId!)));
+      const failed = settled.filter((r) => r.status === 'rejected').length;
       await loadRoster(selectedExamId, selectedSubjectId);
+      if (failed) {
+        setError(`${failed} of ${targets.length} mark(s) could not be approved — they may have changed state. The rest were approved.`);
+      } else {
+        setNotice('Marks approved. Grades and GPA will be calculated on publication.');
+        setConfirmApprove(false);
+      }
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -227,11 +249,16 @@ export default function Marks() {
     try {
       const targets = rows.filter((r) => r.status === 'submitted' && r.markId);
       if (!targets.length) { setError('No marks to reject.'); return; }
-      await Promise.all(targets.map((r) => marksApi.reject(r.markId!, rejectReason || undefined)));
-      setNotice('Marks rejected and sent back for correction.');
-      setConfirmReject(false);
-      setRejectReason('');
+      const settled = await Promise.allSettled(targets.map((r) => marksApi.reject(r.markId!, rejectReason || undefined)));
+      const failed = settled.filter((r) => r.status === 'rejected').length;
       await loadRoster(selectedExamId, selectedSubjectId);
+      if (failed) {
+        setError(`${failed} of ${targets.length} mark(s) could not be rejected — they may have changed state. The rest were rejected.`);
+      } else {
+        setNotice('Marks rejected and sent back for correction.');
+        setConfirmReject(false);
+        setRejectReason('');
+      }
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -244,7 +271,7 @@ export default function Marks() {
   const requestCorrection = async () => {
     if (!correctionFor) return;
     const value = Number(correctionValue);
-    if (!Number.isFinite(value) || value < 0 || value > 100) { setError('Enter a valid corrected mark (0–100).'); return; }
+    if (!Number.isFinite(value) || value < 0 || value > correctionTotal) { setError(`Enter a valid corrected mark (0–${correctionTotal}).`); return; }
     if (!correctionReason.trim()) { setError('Give a reason for the correction.'); return; }
     setSaving(true);
     try {
@@ -305,7 +332,10 @@ export default function Marks() {
       </div>
 
       {error && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-      {isLecturer && selectedExamId && schedules.length === 0 && !error && (
+      {isLecturer && !user?.lecturerId && (
+        <p className="text-sm text-slate-500">No lecturer profile is linked to your account, so no subjects are available. Contact the Examination Office.</p>
+      )}
+      {isLecturer && user?.lecturerId && mySubjectIds !== null && selectedExamId && schedules.length === 0 && !error && (
         <p className="text-sm text-slate-500">None of your assigned subjects are scheduled in this examination.</p>
       )}
       {notice && <div role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</div>}
@@ -315,7 +345,7 @@ export default function Marks() {
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <h2 className="font-bold">{selectedExam.title}</h2>
-              <p className="text-sm text-slate-500">{selectedSchedule.subjectCode} — {selectedSchedule.subjectTitle} · Total 100 marks · {filled}/{rows.length} entered</p>
+              <p className="text-sm text-slate-500">{selectedSchedule.subjectCode} — {selectedSchedule.subjectTitle} · {rows.length > 0 && rows.every((r) => r.totalMarks === rows[0].totalMarks) ? `Total ${rows[0].totalMarks} marks` : 'Marks out of each student’s total'} · {filled}/{rows.length} entered</p>
             </div>
             <div className="ml-auto flex flex-wrap gap-2">
               <button onClick={saveDrafts} disabled={saving || loading} className="rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">
@@ -345,7 +375,7 @@ export default function Marks() {
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[560px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-900">
-                  <tr><th className="px-3 py-2">Student</th><th className="px-3 py-2">Student No.</th><th className="px-3 py-2">Marks / 100</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Correction</th></tr>
+                  <tr><th className="px-3 py-2">Student</th><th className="px-3 py-2">Student No.</th><th className="px-3 py-2">Marks</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Correction</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
@@ -354,7 +384,7 @@ export default function Marks() {
                       <td className="px-3 py-2">{r.studentNo}</td>
                       <td className="px-3 py-2">
                         <input
-                          type="number" min={0} max={100} step={0.5}
+                          type="number" min={0} max={r.totalMarks} step={0.5}
                           value={r.marksObtained ?? ''}
                           onChange={(e) => setMark(r.studentPk, e.target.value)}
                           aria-label={`Marks for ${r.studentName}`}
@@ -370,7 +400,7 @@ export default function Marks() {
                             ? <span className="text-amber-600">Correction pending review</span>
                             : (
                               <button
-                                onClick={() => { setCorrectionFor(r.markId!); setCorrectionValue(String(r.marksObtained ?? '')); setCorrectionReason(''); }}
+                                onClick={() => { setCorrectionFor(r.markId!); setCorrectionTotal(r.totalMarks); setCorrectionValue(String(r.marksObtained ?? '')); setCorrectionReason(''); }}
                                 className="rounded-lg border px-2 py-1 font-semibold text-navy-600 hover:underline"
                               >
                                 Request correction
@@ -411,9 +441,9 @@ export default function Marks() {
               This mark is approved and locked. The corrected value applies only after an Examination Officer
               approves the request; the original value is kept in the mark history.
             </p>
-            <label className="mt-4 block text-sm font-medium">Corrected marks (0–100)
+            <label className="mt-4 block text-sm font-medium">Corrected marks (0–{correctionTotal})
               <input
-                type="number" min={0} max={100} step={0.5}
+                type="number" min={0} max={correctionTotal} step={0.5}
                 value={correctionValue}
                 onChange={(e) => setCorrectionValue(e.target.value)}
                 className="mt-1 w-full rounded-lg border px-3 py-2"

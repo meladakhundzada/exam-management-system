@@ -100,6 +100,10 @@ export default function MyProfile() {
 
   const fmtDate = (d?: string | null) => (d ? String(d).slice(0, 10) : '—');
 
+  // Backend stores status lowercase ('active'); display it capitalised
+  // like the Students page does, not as a raw database value.
+  const displayStatus = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+
   return (
     <div className="space-y-4">
       <div>
@@ -117,7 +121,7 @@ export default function MyProfile() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <section className="rounded-xl bg-white p-5 shadow-card dark:bg-slate-800">
           <h2 className="font-bold">{profile.full_name}</h2>
-          <p className="text-sm text-slate-500">{profile.student_id} · {profile.status}</p>
+          <p className="text-sm text-slate-500">{profile.student_id} · {displayStatus(profile.status)}</p>
           <div className="mt-4">
             <Field label="Student ID" value={profile.student_id} />
             <Field label="Email" value={profile.email} />
@@ -135,7 +139,7 @@ export default function MyProfile() {
             <Field label="Faculty" value={profile.faculty_name ?? '—'} />
             <Field label="Admission year" value={String(profile.admission_year)} />
             <Field label="Current semester" value={String(profile.current_semester)} />
-            <Field label="Status" value={profile.status} />
+            <Field label="Status" value={displayStatus(profile.status)} />
           </div>
         </section>
 

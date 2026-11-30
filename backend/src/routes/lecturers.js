@@ -23,9 +23,11 @@ const lecturerValidators = [
   body('phone').optional({ values: 'falsy' }).custom(phone),
   body('department_id').isInt({ min: 1 }),
   body('gender').optional().isIn(['male', 'female', 'other']),
+  body('joining_date').optional({ values: 'falsy' }).isISO8601().withMessage('joining_date must be a valid date'),
+  body('is_active').optional().isBoolean(),
 ];
 
-router.get('/', requireRole('super_admin', 'exam_officer', 'department_head'), async (req, res, next) => {
+router.get('/', requireRole('super_admin', 'exam_officer', 'department_head', 'exam_controller'), async (req, res, next) => {
   try {
     const { page, limit, offset } = pagination(req);
     const { search = '', department_id } = req.query;
@@ -59,6 +61,14 @@ router.get('/:id', requireRole('super_admin', 'exam_officer', 'lecturer', 'depar
         `SELECT t.*, d.name AS department_name FROM lecturers t
           JOIN departments d ON d.id = t.department_id WHERE t.id = $1`, [req.params.id]);
       if (!rows[0]) return res.status(404).json({ success: false, error: 'Lecturer not found' });
+      // A lecturer may view only their OWN record (previously any
+      // lecturer could open any other lecturer's record by id).
+      if (req.user.role === 'lecturer') {
+        const me = await query('SELECT id FROM lecturers WHERE user_id = $1', [req.user.id]);
+        if (!me.rows[0] || me.rows[0].id !== rows[0].id) {
+          return res.status(403).json({ success: false, error: 'Lecturers can only view their own record' });
+        }
+      }
       // A department head may view a lecturer only when that lecturer
       // is in their department. No linked department → 403.
       if (req.user.role === 'department_head') {

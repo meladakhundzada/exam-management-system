@@ -173,7 +173,7 @@ export default function OnlineTransactions() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl bg-white p-4 shadow-card dark:bg-slate-800"><p className="text-sm text-slate-500">Total attempts</p><p className="text-xl font-bold">{summary.total}</p></div>
           <div className="rounded-xl bg-white p-4 shadow-card dark:bg-slate-800"><p className="text-sm text-slate-500">Successful</p><p className="text-xl font-bold text-emerald-600">{summary.successful_count} · {formatAfn(summary.successful_amount)}</p></div>
-          <div className="rounded-xl bg-white p-4 shadow-card dark:bg-slate-800"><p className="text-sm text-slate-500">Pending / processing</p><p className="text-xl font-bold text-amber-600">{summary.pending_count}</p></div>
+          <div className="rounded-xl bg-white p-4 shadow-card dark:bg-slate-800"><p className="text-sm text-slate-500">Pending</p><p className="text-xl font-bold text-amber-600">{summary.pending_count}</p></div>
           <div className="rounded-xl bg-white p-4 shadow-card dark:bg-slate-800"><p className="text-sm text-slate-500">Failed</p><p className="text-xl font-bold text-red-600">{summary.failed_count}</p></div>
         </div>
       )}
@@ -201,7 +201,7 @@ export default function OnlineTransactions() {
             <tbody>
               {txns.map((t) => (
                 <tr key={t.id} className="border-b last:border-0">
-                  <td className="px-2 py-3 font-medium">{t.payment_reference}<span className="block text-xs text-slate-500">{t.provider} · {t.provider_transaction_id ?? 'no provider transaction yet'}</span></td>
+                  <td className="px-2 py-3 font-medium">{t.payment_reference}<span className="block text-xs text-slate-500">{t.provider === 'hesabpay' ? 'HesabPay' : t.provider} · {t.provider_transaction_id ?? 'no provider transaction yet'}</span></td>
                   <td className="px-2 py-3">{t.student_name ?? '—'}<span className="block text-xs text-slate-500">{t.student_no ?? ''}</span></td>
                   <td className="px-2 py-3">{t.fee_type_name ?? '—'}</td>
                   <td className="px-2 py-3 font-semibold">{formatAfn(t.amount)}</td>
@@ -232,7 +232,7 @@ export default function OnlineTransactions() {
               <div className="flex justify-between"><dt className="text-slate-500">Fee</dt><dd>{detail.fee_type_name ?? '—'} ({formatAfn(detail.amount_due ?? detail.amount)})</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Amount</dt><dd className="font-semibold">{formatAfn(detail.amount)}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Status</dt><dd>{detail.status}</dd></div>
-              <div className="flex justify-between"><dt className="text-slate-500">Provider</dt><dd>{detail.provider}</dd></div>
+              <div className="flex justify-between"><dt className="text-slate-500">Provider</dt><dd>{detail.provider === 'hesabpay' ? 'HesabPay' : detail.provider}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Provider session</dt><dd className="break-all">{detail.provider_session_id ?? '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Provider transaction</dt><dd className="break-all">{detail.provider_transaction_id ?? '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-slate-500">Payment method</dt><dd>{detail.payment_method ?? '—'}</dd></div>

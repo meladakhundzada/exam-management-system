@@ -18,6 +18,7 @@ interface ReferenceOption {
   name: string;
   semester_number?: number;
   academic_year?: string;
+  academic_year_id?: number;
 }
 
 export default function Exams() {
@@ -30,11 +31,11 @@ export default function Exams() {
   // unchanged: the controller cannot create exams.
   const canApproveExam = hasRole('SUPER_ADMIN', 'EXAM_OFFICER', 'EXAM_CONTROLLER');
   // Lecturers can create examinations for their own subjects (the form
-  // offers the quiz type among others). Edit stays staff-only.
-  // NOTE: the backend still restricts POST /api/exams to super_admin /
-  // exam_officer (MANAGE in backend/src/routes/exams.js), so a lecturer
-  // submit currently 403s until the backend allows lecturers to create —
-  // the form is reachable here, but creation is blocked server-side.
+  // offers the quiz type among others). Edit stays staff-only. The
+  // backend admits lecturers on POST /api/exams (MANAGE_OR_LECTURER in
+  // backend/src/routes/exams.js), so a lecturer submit succeeds — a
+  // created exam only becomes visible to them once they schedule one
+  // of their own subjects in it (GET / filters by scheduled subject).
   const canCreateExam = canManage || hasRole('LECTURER');
   const [exams, setExams] = useState<Exam[]>([]);
   const [loading, setLoading] = useState(true);
@@ -76,17 +77,31 @@ export default function Exams() {
           name: String(r.name),
           semester_number: Number(r.semester_number ?? 0),
           academic_year: String(r.academic_year ?? ''),
+          academic_year_id: r.academic_year_id != null ? Number(r.academic_year_id) : undefined,
         })));
       })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Semesters belong to one academic year (/api/reference returns
+  // academic_year_id per semester). Only offer the chosen year's
+  // semesters — before this the form offered every semester, so a user
+  // could silently create an exam pairing a year with another year's
+  // semester, which the backend accepts without complaint.
+  const visibleSemesters = form.academicYearId
+    ? semesters.filter((s) => s.academic_year_id == null || String(s.academic_year_id) === form.academicYearId)
+    : semesters;
+
   const openCreate = () => {
     setEditing(null);
+    const yearId = academicYears[0] ? String(academicYears[0].id) : '';
+    const firstSemester = semesters.find(
+      (s) => s.academic_year_id == null || String(s.academic_year_id) === yearId,
+    );
     setForm({
-      title: '', academicYearId: academicYears[0] ? String(academicYears[0].id) : '',
-      semesterId: semesters[0] ? String(semesters[0].id) : '',
+      title: '', academicYearId: yearId,
+      semesterId: firstSemester ? String(firstSemester.id) : '',
       examType: 'midterm', startDate: '', endDate: '', status: 'scheduled',
     });
     setFormError(null);
@@ -179,7 +194,7 @@ export default function Exams() {
   const columns: Column<Exam>[] = [
     { key: 'title', header: 'Exam', sortable: true, accessor: (r) => r.title },
     { key: 'examType', header: 'Type', sortable: true, accessor: (r) => r.examType ?? '—' },
-    { key: 'dates', header: 'Dates', sortable: true, accessor: (r) => `${r.startDate ?? ''} – ${r.endDate ?? ''}` },
+    { key: 'dates', header: 'Dates', sortable: true, accessor: (r) => (r.startDate || r.endDate ? `${r.startDate ?? ''} – ${r.endDate ?? ''}` : '—') },
     { key: 'academicYear', header: 'Academic year', sortable: true, accessor: (r) => r.academicYear },
     { key: 'semester', header: 'Semester', sortable: true, accessor: (r) => r.semesterName ?? '—' },
     { key: 'published', header: 'Published', accessor: (r) => String(r.publishedResults ?? 0) },
@@ -210,11 +225,14 @@ export default function Exams() {
         columns={columns}
         data={exams}
         loading={loading}
+        emptyMessage={canCreateExam ? 'No examinations yet — create the first one with + Create Exam.' : 'No examinations found.'}
         searchableKeys={[(r) => r.title, (r) => r.academicYear, (r) => r.semesterName ?? '']}
         filters={[
           { label: 'Scheduled', value: 'SCHEDULED', test: (r) => r.status === 'SCHEDULED' },
+          { label: 'Ongoing', value: 'ONGOING', test: (r) => r.status === 'ONGOING' },
           { label: 'Completed', value: 'COMPLETED', test: (r) => r.status === 'COMPLETED' },
           { label: 'Draft', value: 'DRAFT', test: (r) => r.status === 'DRAFT' },
+          { label: 'Cancelled', value: 'CANCELLED', test: (r) => r.status === 'CANCELLED' },
         ]}
         actions={(row) => (
           <span className="flex gap-3">
@@ -237,7 +255,20 @@ export default function Exams() {
               {!editing && (
                 <>
                   <label className="text-sm font-medium">Academic year
-                    <select required value={form.academicYearId} onChange={(e) => setForm({ ...form, academicYearId: e.target.value })} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 dark:bg-slate-800">
+                    <select required value={form.academicYearId} onChange={(e) => {
+                      const yearId = e.target.value;
+                      // Drop the semester when it belongs to another year,
+                      // defaulting to that year's first semester.
+                      const keep = semesters.find((s) => String(s.id) === form.semesterId);
+                      const firstOfYear = semesters.find((s) => s.academic_year_id == null || String(s.academic_year_id) === yearId);
+                      setForm({
+                        ...form,
+                        academicYearId: yearId,
+                        semesterId: keep && (keep.academic_year_id == null || String(keep.academic_year_id) === yearId)
+                          ? form.semesterId
+                          : (firstOfYear ? String(firstOfYear.id) : ''),
+                      });
+                    }} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 dark:bg-slate-800">
                       <option value="">— Select —</option>
                       {academicYears.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
                     </select>
@@ -245,7 +276,7 @@ export default function Exams() {
                   <label className="text-sm font-medium">Semester
                     <select required value={form.semesterId} onChange={(e) => setForm({ ...form, semesterId: e.target.value })} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 dark:bg-slate-800">
                       <option value="">— Select —</option>
-                      {semesters.map((s) => <option key={s.id} value={s.id}>{s.name}{s.academic_year ? ` (${s.academic_year})` : ''}</option>)}
+                      {visibleSemesters.map((s) => <option key={s.id} value={s.id}>{s.name}{s.academic_year ? ` (${s.academic_year})` : ''}</option>)}
                     </select>
                   </label>
                 </>

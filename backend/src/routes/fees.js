@@ -43,7 +43,7 @@ async function resolveStudentPk(raw) {
 // One fee row with student/fee-type names and the computed balance;
 // overdue is derived from due_date so it needs no background job.
 const FEE_SELECT = `
-  SELECT sf.*, s.student_id, s.full_name AS student_name, s.email AS student_email,
+  SELECT sf.*, s.student_id AS student_no, s.full_name AS student_name, s.email AS student_email,
          d.name AS department_name, ft.name AS fee_type_name,
          (sf.amount_due - sf.amount_paid) AS balance,
          CASE WHEN sf.due_date < CURRENT_DATE AND sf.status IN ('unpaid','partial')
@@ -444,6 +444,11 @@ router.get('/:id', param('id').isInt({ min: 1 }), validate, async (req, res, nex
       const mine = await ownStudentId(req);
       if (mine !== rows[0].student_id) return res.status(403).json({ success: false, error: 'Students can only view their own fees' });
     } else if (req.user.role === 'lecturer') {
+      return res.status(403).json({ success: false, error: 'Forbidden: requires super_admin, exam_officer or finance' });
+    } else if (!STAFF.includes(req.user.role)) {
+      // Exam controllers, department heads and invigilators have no fee
+      // remit: 403 (previously they fell through both branches above
+      // and could read any student's fee).
       return res.status(403).json({ success: false, error: 'Forbidden: requires super_admin, exam_officer or finance' });
     }
     const fee = { ...rows[0], amount_due: Number(rows[0].amount_due), amount_paid: Number(rows[0].amount_paid), balance: Number(rows[0].balance) };

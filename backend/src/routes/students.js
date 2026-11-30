@@ -27,7 +27,12 @@ async function studentIdMatchesSelf(req, res, next) {
 }
 
 const studentValidators = [
-  body('student_id').trim().notEmpty().withMessage('student_id required'),
+  // Student IDs are plain numbers only (001, 002, … — no STU- prefix,
+  // no year, no letters): the digits-only rule is enforced here, not
+  // just in the frontend, so an API caller cannot reintroduce the old
+  // STU-2026-001 format.
+  body('student_id').trim().notEmpty().withMessage('student_id required')
+    .matches(/^\d+$/).withMessage('Student ID must be numbers only (e.g. 001)'),
   body('full_name').trim().custom(personName),
   body('email').isEmail().withMessage('Enter a valid email address.'),
   body('phone').optional({ values: 'falsy' }).custom(phone),
@@ -37,10 +42,15 @@ const studentValidators = [
   body('admission_year').custom(admissionYear),
   body('current_semester').optional().isInt({ min: 1, max: 8 }),
   body('gender').optional().isIn(['male', 'female', 'other']),
+  body('date_of_birth').optional({ values: 'falsy' }).isISO8601().withMessage('date_of_birth must be a valid date'),
+  body('status').optional().isIn(['active', 'suspended', 'graduated', 'dropped']),
 ];
 
 // GET /api/students?page&limit&search&department_id&status
-router.get('/', requireRole('super_admin', 'exam_officer', 'lecturer', 'department_head', 'invigilator'), async (req, res, next) => {
+// Exam controllers see the full list like exam officers: their remit
+// (registrations, seating, incidents, marks approval) spans all exams,
+// and the list has no scope clause for exam officers either.
+router.get('/', requireRole('super_admin', 'exam_officer', 'lecturer', 'department_head', 'invigilator', 'exam_controller'), async (req, res, next) => {
   try {
     const { page, limit, offset } = pagination(req);
     const { search = '', department_id, status } = req.query;
@@ -218,13 +228,14 @@ router.get('/:id/admit-card', requireRole('super_admin', 'exam_officer', 'studen
       if (!student.rows[0]) return res.status(404).json({ success: false, error: 'Student not found' });
       const { rows } = await query(
         `SELECT es.exam_date, es.start_time, es.end_time, sub.code AS subject_code, sub.title AS subject_title,
-                er.name AS room_name, er.building, e.title AS exam_title
+                er.name AS room_name, er.building, e.title AS exam_title, sa.seat_number
            FROM enrollments en
            JOIN exam_schedules es ON es.subject_id = en.subject_id AND es.exam_id = $2
            JOIN subjects sub ON sub.id = es.subject_id
            JOIN examinations e ON e.id = es.exam_id
            LEFT JOIN room_allocations ra ON ra.exam_schedule_id = es.id
            LEFT JOIN exam_rooms er ON er.id = ra.room_id
+           LEFT JOIN seat_assignments sa ON sa.exam_schedule_id = es.id AND sa.student_id = $1
           WHERE en.student_id = $1 ORDER BY es.exam_date, es.start_time`,
         [req.params.id, exam_id]);
       return res.json({ success: true, data: { student: student.rows[0], exam_id: Number(exam_id), timetable: rows } });
@@ -274,7 +285,10 @@ router.get('/:id/attendance', requireRole('super_admin', 'exam_officer', 'studen
 // POST /api/students/:id/complaints — student files a rechecking complaint.
 router.post('/:id/complaints', requireRole('super_admin', 'exam_officer', 'student'),
   [param('id').isInt(), body('type').isIn(['rechecking', 'marks_correction', 'absent_marked', 'other']),
-   body('description').trim().notEmpty()], validate, studentIdMatchesSelf, async (req, res, next) => {
+   body('description').trim().notEmpty(),
+   body('exam_id').optional().isInt({ min: 1 }),
+   body('subject_id').optional().isInt({ min: 1 }),
+   body('result_id').optional().isInt({ min: 1 })], validate, studentIdMatchesSelf, async (req, res, next) => {
     try {
       const { rows } = await query(
         `INSERT INTO complaints (student_id, exam_id, subject_id, result_id, type, description)
