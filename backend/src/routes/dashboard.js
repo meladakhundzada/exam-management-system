@@ -173,7 +173,7 @@ router.get('/stats', async (req, res, next) => {
               (SELECT count(*)::int FROM examinations WHERE status IN ('scheduled','ongoing') AND ${examFilter}) AS "upcomingExams",
               (SELECT count(*)::int FROM examinations WHERE status = 'completed' AND ${examFilter}) AS "completedExams",
               (SELECT count(*)::int FROM results WHERE is_published AND ${resultsFilter}) AS "publishedResults",
-              (SELECT count(*)::int FROM marks WHERE status = 'submitted' AND ${marksFilter}) AS "pendingMarks"`);
+              (SELECT count(*)::int FROM marks WHERE status IN ('submitted','hod_verified') AND ${marksFilter}) AS "pendingMarks"`);
     const stats = counts.rows[0];
 
     const byStatus = await query(

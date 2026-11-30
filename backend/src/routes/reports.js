@@ -117,7 +117,7 @@ router.get('/dashboard', async (req, res, next) => {
                 (SELECT count(*)::int FROM examinations e WHERE e.status IN ('scheduled','ongoing') AND ${ownExam}) AS upcoming_exams,
                 (SELECT count(*)::int FROM examinations e WHERE e.status='completed' AND ${ownExam}) AS completed_exams,
                 (SELECT count(*)::int FROM results WHERE is_published AND ${ownSubjects}) AS published_results,
-                (SELECT count(*)::int FROM marks WHERE status='submitted' AND ${ownSubjects}) AS pending_marks,
+                (SELECT count(*)::int FROM marks WHERE status IN ('submitted','hod_verified') AND ${ownSubjects}) AS pending_marks,
                 (SELECT count(*)::int FROM complaints WHERE status='pending' AND ${ownSubjects}) AS pending_complaints`,
         p);
       byDept = await query(
@@ -143,7 +143,7 @@ router.get('/dashboard', async (req, res, next) => {
                 (SELECT count(*)::int FROM examinations e WHERE e.status IN ('scheduled','ongoing') AND ${ownExam}) AS upcoming_exams,
                 (SELECT count(*)::int FROM examinations e WHERE e.status='completed' AND ${ownExam}) AS completed_exams,
                 (SELECT count(*)::int FROM results WHERE is_published AND ${ownSubjects}) AS published_results,
-                (SELECT count(*)::int FROM marks WHERE status='submitted' AND ${ownSubjects}) AS pending_marks,
+                (SELECT count(*)::int FROM marks WHERE status IN ('submitted','hod_verified') AND ${ownSubjects}) AS pending_marks,
                 (SELECT count(*)::int FROM complaints WHERE status='pending' AND ${ownSubjects}) AS pending_complaints`,
         p);
       byDept = await query(
@@ -174,7 +174,7 @@ router.get('/dashboard', async (req, res, next) => {
                 (SELECT count(*)::int FROM examinations WHERE status IN ('scheduled','ongoing')) AS upcoming_exams,
                 (SELECT count(*)::int FROM examinations WHERE status='completed') AS completed_exams,
                 (SELECT count(*)::int FROM results WHERE is_published) AS published_results,
-                (SELECT count(*)::int FROM marks WHERE status='submitted') AS pending_marks,
+                (SELECT count(*)::int FROM marks WHERE status IN ('submitted','hod_verified')) AS pending_marks,
                 (SELECT count(*)::int FROM complaints WHERE status='pending') AS pending_complaints`);
       byDept = await query(
         `SELECT d.name AS department, count(s.id)::int AS students FROM departments d

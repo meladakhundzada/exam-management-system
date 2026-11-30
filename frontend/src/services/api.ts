@@ -292,7 +292,7 @@ export interface MarkRow {
   studentName: string;
   marksObtained: number | null;
   totalMarks: number;
-  status: 'draft' | 'submitted' | 'approved' | 'rejected';
+  status: 'draft' | 'submitted' | 'hod_verified' | 'approved' | 'rejected';
 }
 
 // Backend GET /api/marks rows are snake_case (student_pk = internal id,
@@ -320,7 +320,7 @@ export interface RosterRow {
   markId?: string | null;
   marksObtained: number | null;
   totalMarks: number;
-  status: 'draft' | 'submitted' | 'approved' | 'rejected';
+  status: 'draft' | 'submitted' | 'hod_verified' | 'approved' | 'rejected';
 }
 
 export function normalizeRosterRow(raw: Record<string, unknown>): RosterRow {
@@ -351,6 +351,7 @@ export const marksApi = {
       exam_id: Number(examId), subject_id: Number(subjectId), marks,
     }),
   submit: (id: string) => api.post<ApiResponse<Record<string, unknown>>>(`/marks/${id}/submit`),
+  verify: (id: string) => api.post<ApiResponse<Record<string, unknown>>>(`/marks/${id}/verify`),
   approve: (id: string) => api.post<ApiResponse<Record<string, unknown>>>(`/marks/${id}/approve`),
   reject: (id: string, reason?: string) => api.post<ApiResponse<Record<string, unknown>>>(`/marks/${id}/reject`, { reason }),
 };

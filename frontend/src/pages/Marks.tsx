@@ -17,6 +17,7 @@ interface ScheduleOption {
 const STATUS_LABEL: Record<RosterRow['status'], string> = {
   draft: 'Draft',
   submitted: 'Submitted',
+  hod_verified: 'Verified by HoD',
   approved: 'Approved',
   rejected: 'Rejected — needs correction',
 };
@@ -25,6 +26,10 @@ export default function Marks() {
   const { examId } = useParams<{ examId: string }>();
   const { hasRole, user } = useAuth();
   const canApprove = hasRole('SUPER_ADMIN', 'EXAM_OFFICER', 'EXAM_CONTROLLER');
+  // Department Heads verify submitted marks before an officer may approve
+  // them; a Super Admin may verify too (fallback when a department has
+  // no head linked). Officers/Controllers cannot verify.
+  const canVerify = hasRole('SUPER_ADMIN', 'DEPARTMENT_HEAD');
   // Lecturers may only enter marks for their own subjects — the backend
   // enforces this on POST /marks/bulk (lecturerOwnsSubject, 403 otherwise)
   // but GET /marks/roster is unscoped, so filter the subject picker here
@@ -199,7 +204,7 @@ export default function Marks() {
       const drafts = fresh.filter((r) => r.status === 'draft' && r.markId);
       if (!drafts.length) { setError('No draft marks to submit — save them first.'); return; }
       await Promise.all(drafts.map((r) => marksApi.submit(r.markId!)));
-      setNotice('Marks submitted for review. An Examination Officer must approve them before results are calculated.');
+      setNotice('Marks submitted for review. The Department Head must verify them before an Examination Officer approves them.');
       setError(null);
       await loadRoster(selectedExamId, selectedSubjectId);
     } catch (err) {
@@ -218,12 +223,36 @@ export default function Marks() {
     );
   };
 
+  // Verify every submitted row: POST /api/marks/:id/verify. Only the
+  // Department Head of the subject's department (or a Super Admin) may
+  // do this; verified marks are then ready for officer approval.
+  const verifyMarks = async () => {
+    setSaving(true);
+    try {
+      const targets = rows.filter((r) => r.status === 'submitted' && r.markId);
+      if (!targets.length) { setError('No submitted marks awaiting Department Head verification.'); return; }
+      const settled = await Promise.allSettled(targets.map((r) => marksApi.verify(r.markId!)));
+      const failed = settled.filter((r) => r.status === 'rejected').length;
+      await loadRoster(selectedExamId, selectedSubjectId);
+      if (failed) {
+        setError(`${failed} of ${targets.length} mark(s) could not be verified — they may belong to another department or have changed state. The rest were verified.`);
+      } else {
+        setNotice('Marks verified by the Department Head. An Examination Officer can now approve them.');
+      }
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const approveMarks = async () => {
     setSaving(true);
     try {
-      // Only submitted marks can be approved — drafts must be submitted first.
-      const targets = rows.filter((r) => r.status === 'submitted' && r.markId);
-      if (!targets.length) { setError('No marks awaiting approval.'); return; }
+      // Only HoD-verified marks can be approved — submitted marks must be
+      // verified by the Department Head first.
+      const targets = rows.filter((r) => r.status === 'hod_verified' && r.markId);
+      if (!targets.length) { setError('No marks verified by the Department Head yet.'); return; }
       // allSettled, not Promise.all: one mark failing (e.g. it changed
       // state while approving) must not hide the ones that succeeded,
       // and the roster must be reloaded either way so the table shows
@@ -247,7 +276,8 @@ export default function Marks() {
   const rejectMarks = async () => {
     setSaving(true);
     try {
-      const targets = rows.filter((r) => r.status === 'submitted' && r.markId);
+      // Submitted or HoD-verified marks can be sent back.
+      const targets = rows.filter((r) => (r.status === 'submitted' || r.status === 'hod_verified') && r.markId);
       if (!targets.length) { setError('No marks to reject.'); return; }
       const settled = await Promise.allSettled(targets.map((r) => marksApi.reject(r.markId!, rejectReason || undefined)));
       const failed = settled.filter((r) => r.status === 'rejected').length;
@@ -298,9 +328,15 @@ export default function Marks() {
       <div>
         <h1 className="text-2xl font-bold">Marks Entry</h1>
         <p className="text-sm text-slate-500">
-          Lecturers enter marks out of 100. Save drafts, then submit for approval; approved marks are locked and
-          can only change through a correction request reviewed by an Examination Officer.
+          Lecturers enter marks out of 100. Save drafts, then submit; the Department Head verifies submitted
+          marks, then an Examination Officer approves them. Approved marks are locked and can only change
+          through a correction request reviewed by an Examination Officer.
         </p>
+        {selectedExam?.examType === 'supplementary' && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
+            Supplementary exam — marks are capped at 50% (grade E). A score above 50 is recorded as 50.
+          </p>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-3">
@@ -354,6 +390,11 @@ export default function Marks() {
               <button onClick={submitMarks} disabled={saving || loading} className="rounded-lg bg-navy-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
                 {saving ? 'Saving…' : 'Submit for approval'}
               </button>
+              {canVerify && (
+                <button onClick={verifyMarks} disabled={saving || loading} className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  {saving ? 'Saving…' : 'Verify as HoD'}
+                </button>
+              )}
               {canApprove && (
                 <>
                   <button onClick={() => setConfirmApprove(true)} disabled={saving || rows.length === 0} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
@@ -388,8 +429,8 @@ export default function Marks() {
                           value={r.marksObtained ?? ''}
                           onChange={(e) => setMark(r.studentPk, e.target.value)}
                           aria-label={`Marks for ${r.studentName}`}
-                          disabled={r.status === 'approved' || r.status === 'submitted'}
-                          title={r.status === 'approved' ? 'Approved marks are locked — request a correction instead' : r.status === 'submitted' ? 'Submitted marks are locked until an officer rejects them back' : undefined}
+                          disabled={r.status === 'approved' || r.status === 'submitted' || r.status === 'hod_verified'}
+                          title={r.status === 'approved' ? 'Approved marks are locked — request a correction instead' : r.status === 'submitted' ? 'Submitted marks are locked until an officer rejects them back' : r.status === 'hod_verified' ? 'Verified marks are locked until an officer approves or rejects them' : undefined}
                           className="w-28 rounded-lg border px-2 py-1.5 disabled:opacity-50"
                         />
                       </td>
@@ -422,7 +463,7 @@ export default function Marks() {
           <div className="w-full max-w-md rounded-xl bg-white p-6 dark:bg-slate-800">
             <h2 className="text-lg font-bold">Approve these marks?</h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              Only submitted marks are approved. Approved marks are locked for lecturers and feed GPA / result
+              Only marks verified by the Department Head are approved. Approved marks are locked for lecturers and feed GPA / result
               calculation; changing one afterwards needs a correction request.
             </p>
             <div className="mt-6 flex justify-end gap-2">

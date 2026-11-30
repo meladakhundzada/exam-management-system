@@ -340,8 +340,8 @@ export default function Results() {
           <p className="text-sm text-slate-500">
             Published results with grade F for this exam, grouped by subject. Register these students for a
             supplementary exam from Exam Management: create a supplementary exam, register them, enter marks,
-            calculate and publish. Resit marks are not capped at the pass mark and there is no attempt limit
-            in the system — Alfalah&apos;s rule on capping and attempts is not set yet.
+            calculate and publish. Resit marks are capped at the pass mark (50%, grade E); there is no attempt limit
+            in the system.
           </p>
           {failedLoading ? (
             <p className="mt-3 text-sm text-slate-500">Loading failed results…</p>

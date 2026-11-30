@@ -24,7 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/my-attendance', label: 'My Attendance', icon: '✅', roles: ['STUDENT'] },
   { to: '/attendance', label: 'Attendance', icon: '✅', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'EXAM_CONTROLLER', 'INVIGILATOR'] },
   { to: '/class-attendance', label: 'Class Attendance', icon: '📋', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER'] },
-  { to: '/marks', label: 'Marks Entry', icon: '✏️', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'EXAM_CONTROLLER'] },
+  { to: '/marks', label: 'Marks Entry', icon: '✏️', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'EXAM_CONTROLLER', 'DEPARTMENT_HEAD'] },
   { to: '/results', label: 'Results', icon: '📊', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'LECTURER', 'STUDENT', 'EXAM_CONTROLLER', 'DEPARTMENT_HEAD'] },
   { to: '/fees', label: 'Fees', icon: '💰', roles: ['SUPER_ADMIN', 'EXAM_OFFICER', 'FINANCE', 'STUDENT'] },
   { to: '/pay-online', label: 'Pay Online', icon: '💳', roles: ['STUDENT'] },

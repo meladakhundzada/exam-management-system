@@ -239,6 +239,8 @@ router.post('/bulk', requireRole('super_admin', 'exam_officer', 'lecturer'), lec
           WHERE exam_id = $1 AND subject_id = $2 AND student_id = ANY($3)`,
         [req.body.exam_id, req.body.subject_id, studentIds]);
       const byStudent = new Map(existingRows.map((r) => [Number(r.student_id), r]));
+      // Supplementary (resit) cap, decided once for the whole class.
+      const isSupplementary = isSupplementaryExamType(await getExamType(req.body.exam_id));
       const saved = [];
       const skipped = [];
       for (const m of req.body.marks) {
@@ -253,13 +255,14 @@ router.post('/bulk', requireRole('super_admin', 'exam_officer', 'lecturer'), lec
           });
           continue;
         }
+        const obtained = capObtainedMarks(m.obtained_marks, total, isSupplementary);
         const { rows } = await query(
           `INSERT INTO marks (exam_id, subject_id, student_id, lecturer_id, obtained_marks, total_marks, status)
            VALUES ($1,$2,$3,$4,$5,$6,'draft')
            ON CONFLICT (exam_id, subject_id, student_id)
            DO UPDATE SET obtained_marks = EXCLUDED.obtained_marks, total_marks = EXCLUDED.total_marks, status = 'draft', updated_at = now()
            RETURNING *`,
-          [req.body.exam_id, req.body.subject_id, m.student_id, req.lecturerId || null, m.obtained_marks, total]);
+          [req.body.exam_id, req.body.subject_id, m.student_id, req.lecturerId || null, obtained, total]);
         await recordHistory(query, {
           markId: rows[0].id, changedBy: req.user.id,
           oldValue: ex?.obtained_marks ?? null, newValue: rows[0].obtained_marks,
@@ -297,22 +300,67 @@ router.post('/:id/submit', requireRole('super_admin', 'exam_officer', 'lecturer'
     } catch (err) { return next(err); }
   });
 
-// POST /api/marks/:id/approve — officer approves a SUBMITTED mark only.
-// A draft must be submitted first (400); approving drafts would skip the
-// lecturer's submit step and the review queue entirely.
+// POST /api/marks/:id/verify — Department Head verifies a SUBMITTED mark.
+// The sequential step between lecturer submit and officer approval
+// (user's decision, 2026-11-30): an officer cannot approve a mark that
+// the Department Head has not verified. A head verifies only marks for
+// subjects in their own department (linked lecturers/students row). A
+// Super Admin may verify any department's marks: the fallback when a
+// department has no head linked, so the flow can never stall for lack
+// of a head. Exam Officers / Controllers cannot verify — they approve.
+router.post('/:id/verify', requireRole('super_admin', 'department_head'), param('id').isInt(), validate,
+  async (req, res, next) => {
+    try {
+      const existing = await query('SELECT id, status, subject_id FROM marks WHERE id = $1', [req.params.id]);
+      const mark = existing.rows[0];
+      if (!mark) return res.status(404).json({ success: false, error: 'Mark not found' });
+      if (!canVerify(mark.status)) {
+        return res.status(400).json({
+          success: false,
+          error: `Only submitted marks can be verified by the Department Head (current status: ${mark.status}).`,
+        });
+      }
+      if (req.user.role === 'department_head') {
+        const deptId = await getDepartmentIdForUser(req.user.id);
+        const subject = await query('SELECT department_id FROM subjects WHERE id = $1', [mark.subject_id]);
+        if (deptId == null) {
+          return res.status(403).json({
+            success: false,
+            error: 'No department is linked to your account. Ask the Super Admin to link your lecturer profile to a department.',
+          });
+        }
+        if (!canVerifyDepartment(deptId, subject.rows[0]?.department_id)) {
+          return res.status(403).json({ success: false, error: 'You can only verify marks for subjects in your department' });
+        }
+      }
+      const { rows } = await query(
+        `UPDATE marks SET status = 'hod_verified' WHERE id = $1 AND status = 'submitted' RETURNING *`, [req.params.id]);
+      if (!rows[0]) return res.status(409).json({ success: false, error: 'Mark changed while verifying — please retry' });
+      await recordHistory(query, {
+        markId: rows[0].id, changedBy: req.user.id,
+        oldValue: rows[0].obtained_marks, newValue: rows[0].obtained_marks, reason: 'verified by Department Head',
+      });
+      await logAudit({ userId: req.user.id, action: 'marks.verify', entityType: 'marks', entityId: rows[0].id, req });
+      return res.json({ success: true, data: rows[0] });
+    } catch (err) { return next(err); }
+  });
+
+// POST /api/marks/:id/approve — officer approves a HOD-VERIFIED mark only.
+// A submitted-but-unverified mark is refused: the Department Head must
+// verify it first. A draft must be submitted, then verified, first.
 router.post('/:id/approve', requireRole('super_admin', 'exam_officer', 'exam_controller'), param('id').isInt(), validate,
   async (req, res, next) => {
     try {
       const existing = await query('SELECT id, status, obtained_marks FROM marks WHERE id = $1', [req.params.id]);
       if (!existing.rows[0]) return res.status(404).json({ success: false, error: 'Mark not found' });
-      if (existing.rows[0].status !== 'submitted') {
+      if (!canApprove(existing.rows[0].status)) {
         return res.status(400).json({
           success: false,
-          error: `Only submitted marks can be approved (current status: ${existing.rows[0].status}). Draft marks must be submitted first.`,
+          error: `Only marks verified by the Department Head can be approved (current status: ${existing.rows[0].status}). Ask the Department Head to verify them first.`,
         });
       }
       const { rows } = await query(
-        `UPDATE marks SET status = 'approved' WHERE id = $1 AND status = 'submitted' RETURNING *`, [req.params.id]);
+        `UPDATE marks SET status = 'approved' WHERE id = $1 AND status = 'hod_verified' RETURNING *`, [req.params.id]);
       if (!rows[0]) return res.status(409).json({ success: false, error: 'Mark changed while approving — please retry' });
       await recordHistory(query, {
         markId: rows[0].id, changedBy: req.user.id,
@@ -323,21 +371,24 @@ router.post('/:id/approve', requireRole('super_admin', 'exam_officer', 'exam_con
     } catch (err) { return next(err); }
   });
 
-// POST /api/marks/:id/reject — officer rejects a SUBMITTED mark with a reason
-// (marks.remarks). Drafts cannot be rejected: there is nothing to send back.
+// POST /api/marks/:id/reject — officer rejects a SUBMITTED or
+// HOD-VERIFIED mark with a reason (marks.remarks). The mark goes back to
+// draft so the lecturer can correct it. Drafts cannot be rejected: there
+// is nothing to send back. Approved marks cannot be rejected either —
+// they change only through the correction flow.
 router.post('/:id/reject', requireRole('super_admin', 'exam_officer', 'exam_controller'), param('id').isInt(),
   [body('reason').optional().trim()], validate, async (req, res, next) => {
     try {
       const existing = await query('SELECT id, status, obtained_marks FROM marks WHERE id = $1', [req.params.id]);
       if (!existing.rows[0]) return res.status(404).json({ success: false, error: 'Mark not found' });
-      if (existing.rows[0].status !== 'submitted') {
+      if (!canReject(existing.rows[0].status)) {
         return res.status(400).json({
           success: false,
-          error: `Only submitted marks can be rejected (current status: ${existing.rows[0].status}).`,
+          error: `Only submitted or Department-Head-verified marks can be rejected (current status: ${existing.rows[0].status}).`,
         });
       }
       const { rows } = await query(
-        `UPDATE marks SET status = 'rejected', remarks = $2 WHERE id = $1 AND status = 'submitted' RETURNING *`,
+        `UPDATE marks SET status = 'rejected', remarks = $2 WHERE id = $1 AND status IN ('submitted', 'hod_verified') RETURNING *`,
         [req.params.id, req.body.reason || null]);
       if (!rows[0]) return res.status(409).json({ success: false, error: 'Mark changed while rejecting — please retry' });
       await recordHistory(query, {
@@ -365,7 +416,8 @@ router.post('/:id/corrections', requireRole('super_admin', 'exam_officer', 'lect
   async (req, res, next) => {
     try {
       const { rows: markRows } = await query(
-        'SELECT id, subject_id, status, obtained_marks, total_marks FROM marks WHERE id = $1', [req.params.id]);
+        `SELECT m.id, m.subject_id, m.status, m.obtained_marks, m.total_marks, e.exam_type
+           FROM marks m JOIN examinations e ON e.id = m.exam_id WHERE m.id = $1`, [req.params.id]);
       const mark = markRows[0];
       if (!mark) return res.status(404).json({ success: false, error: 'Mark not found' });
       if (req.user.role === 'lecturer') {
@@ -386,10 +438,14 @@ router.post('/:id/corrections', requireRole('super_admin', 'exam_officer', 'lect
           error: `Proposed value (${req.body.proposed_value}) exceeds the maximum for this exam (${mark.total_marks}).`,
         });
       }
+      // Supplementary (resit) cap: the corrected value of a resit mark is
+      // capped at 50% of the total, like a fresh resit entry.
+      const proposedValue = capObtainedMarks(
+        req.body.proposed_value, mark.total_marks, isSupplementaryExamType(mark.exam_type));
       const { rows } = await query(
         `INSERT INTO mark_corrections (mark_id, requested_by, proposed_value, reason)
          VALUES ($1,$2,$3,$4) RETURNING *`,
-        [mark.id, req.user.id, req.body.proposed_value, req.body.reason]);
+        [mark.id, req.user.id, proposedValue, req.body.reason]);
       await logAudit({ userId: req.user.id, action: 'marks.correction_request', entityType: 'mark_corrections', entityId: rows[0].id, newValues: rows[0], req });
       return res.status(201).json({ success: true, data: rows[0] });
     } catch (err) {
@@ -436,7 +492,8 @@ router.post('/corrections/:correctionId/approve', requireRole('super_admin', 'ex
         if (!corr) { const e = new Error('Correction request not found'); e.status = 404; throw e; }
         if (corr.status !== 'pending') { const e = new Error(`Correction request already ${corr.status}`); e.status = 400; throw e; }
         const { rows: markRows } = await client.query(
-          'SELECT * FROM marks WHERE id = $1 FOR UPDATE', [corr.mark_id]);
+          `SELECT m.*, e.exam_type FROM marks m JOIN examinations e ON e.id = m.exam_id
+            WHERE m.id = $1 FOR UPDATE`, [corr.mark_id]);
         const mark = markRows[0];
         if (!mark) { const e = new Error('Mark no longer exists'); e.status = 404; throw e; }
         if (mark.status !== 'approved') { const e = new Error(`Mark is no longer approved (status: ${mark.status})`); e.status = 400; throw e; }
@@ -447,13 +504,18 @@ router.post('/corrections/:correctionId/approve', requireRole('super_admin', 'ex
           const e = new Error('This mark already has a published result. Unpublish the exam results before approving the correction.');
           e.status = 409; throw e;
         }
+        // Supplementary (resit) cap, applied again here so a correction
+        // requested before the cap existed can never store an uncapped
+        // resit value.
+        const correctedValue = capObtainedMarks(
+          corr.proposed_value, mark.total_marks, isSupplementaryExamType(mark.exam_type));
         const oldValue = Number(mark.obtained_marks);
         const { rows: updatedMark } = await client.query(
           `UPDATE marks SET obtained_marks = $1, updated_at = now() WHERE id = $2 RETURNING *`,
-          [corr.proposed_value, mark.id]);
+          [correctedValue, mark.id]);
         await recordHistory(q, {
           markId: mark.id, changedBy: req.user.id,
-          oldValue, newValue: Number(corr.proposed_value),
+          oldValue, newValue: correctedValue,
           reason: `correction #${corr.id} approved: ${corr.reason}`,
         });
         // Re-grade any not-yet-published result row for this mark, and
@@ -462,12 +524,12 @@ router.post('/corrections/:correctionId/approve', requireRole('super_admin', 'ex
           'SELECT id FROM results WHERE mark_id = $1', [mark.id]);
         if (resultRows.length) {
           const scale = await getGradeScale(client);
-          const grade = gradeForMarks(corr.proposed_value, mark.total_marks, scale);
+          const grade = gradeForMarks(correctedValue, mark.total_marks, scale);
           if (!grade) { const e = new Error('Corrected value has no grade band — cannot update the result'); e.status = 400; throw e; }
           await client.query(
             `UPDATE results SET obtained_marks = $1, grade = $2, grade_point = $3, updated_at = now()
               WHERE mark_id = $4`,
-            [corr.proposed_value, grade.grade, grade.grade_point, mark.id]);
+            [correctedValue, grade.grade, grade.grade_point, mark.id]);
           // The result row is unpublished (a published result blocks this
           // approval above), so the exam GPA must count it
           // (onlyPublished = false) — otherwise it stays NULL.
@@ -543,14 +605,16 @@ router.get('/:id/history', requireRole('super_admin', 'exam_officer', 'lecturer'
     } catch (err) { return next(err); }
   });
 
-// GET /api/marks/pending — count + list of submitted marks awaiting approval.
+// GET /api/marks/pending — count + list of marks awaiting action:
+// submitted marks await Department Head verification, hod_verified marks
+// await officer approval.
 router.get('/pending/list', requireRole('super_admin', 'exam_officer', 'exam_controller'), async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT m.*, s.full_name AS student_name, sub.code AS subject_code, e.title AS exam_title
          FROM marks m JOIN students s ON s.id = m.student_id
          JOIN subjects sub ON sub.id = m.subject_id JOIN examinations e ON e.id = m.exam_id
-        WHERE m.status = 'submitted' ORDER BY m.updated_at DESC`);
+        WHERE m.status IN ('submitted', 'hod_verified') ORDER BY m.updated_at DESC`);
     return res.json({ success: true, data: rows, count: rows.length });
   } catch (err) { return next(err); }
 });

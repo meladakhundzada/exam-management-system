@@ -8,6 +8,7 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { validate, pagination, paginatedResponse } = require('../middleware/validate');
 const { logAudit } = require('../utils/audit');
 const { getGradeScale, gradeForMarks, studentGpa, calculateGpa } = require('../utils/gpa');
+const { capObtainedMarks, isSupplementaryExamType } = require('../utils/resit');
 const { getLecturerScope, lecturerSubjectSql } = require('../utils/lecturerScope');
 const { getDepartmentIdForUser } = require('../utils/scopes');
 
@@ -27,6 +28,9 @@ router.post('/calculate/:examId', RESULTS_APPROVER, param('examId').isInt(), val
       const examId = Number(req.params.examId);
       const { created, skipped } = await withTransaction(async (client) => {
         const scale = await getGradeScale(client);
+        const { rows: examRows } = await client.query(
+          'SELECT exam_type FROM examinations WHERE id = $1', [examId]);
+        const isSupplementary = isSupplementaryExamType(examRows[0]?.exam_type);
         const { rows: marks } = await client.query(
           `SELECT m.*, sub.credit_hours, s.full_name AS student_name, sub.code AS subject_code
              FROM marks m JOIN subjects sub ON sub.id = m.subject_id
@@ -35,18 +39,23 @@ router.post('/calculate/:examId', RESULTS_APPROVER, param('examId').isInt(), val
         const out = [];
         const skipped = [];
         for (const m of marks) {
+          // Defence in depth for the resit cap: marks are capped when
+          // stored, but a mark stored before the cap existed is capped
+          // here too, so recalculation can never publish an uncapped
+          // supplementary result.
+          const obtained = capObtainedMarks(m.obtained_marks, m.total_marks, isSupplementary);
           // Bands are percentages: grade on obtained/total, not raw marks.
-          const grade = gradeForMarks(m.obtained_marks, m.total_marks, scale);
+          const grade = gradeForMarks(obtained, m.total_marks, scale);
           if (!grade) {
             // Never silently drop a mark: report it so staff can fix the
             // grade scale or the mark instead of wondering why a student
             // has no result.
             const pct = Number(m.total_marks) > 0
-              ? Math.round((Number(m.obtained_marks) / Number(m.total_marks)) * 10000) / 100 : null;
+              ? Math.round((obtained / Number(m.total_marks)) * 10000) / 100 : null;
             skipped.push({
               mark_id: m.id, student_id: m.student_id, student_name: m.student_name,
               subject_id: m.subject_id, subject_code: m.subject_code,
-              obtained_marks: Number(m.obtained_marks), total_marks: Number(m.total_marks),
+              obtained_marks: obtained, total_marks: Number(m.total_marks),
               percentage: pct,
               reason: pct === null
                 ? 'Invalid total_marks — cannot grade this mark'
@@ -61,7 +70,7 @@ router.post('/calculate/:examId', RESULTS_APPROVER, param('examId').isInt(), val
              DO UPDATE SET mark_id = EXCLUDED.mark_id, obtained_marks = EXCLUDED.obtained_marks,
                            grade = EXCLUDED.grade, grade_point = EXCLUDED.grade_point, updated_at = now()
              RETURNING *`,
-            [examId, m.student_id, m.subject_id, m.id, m.obtained_marks, grade.grade, grade.grade_point]);
+            [examId, m.student_id, m.subject_id, m.id, obtained, grade.grade, grade.grade_point]);
           out.push(rows[0]);
         }
         // Snapshot each student's GPA for this exam onto their result rows.

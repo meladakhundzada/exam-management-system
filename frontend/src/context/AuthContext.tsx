@@ -42,7 +42,7 @@ export const ROLE_ROUTES: Record<Role, string[]> = {
   LECTURER: ['/dashboard', '/profile', '/students', '/subjects', '/exams', '/timetable', '/attendance', '/marks', '/results', '/reports', '/complaints', '/notifications', '/settings', '/class-attendance'],
   STUDENT: ['/dashboard', '/profile', '/my-courses', '/my-attendance', '/timetable', '/results', '/fees', '/admit-card', '/complaints', '/settings', '/pay-online', '/notifications'],
   EXAM_CONTROLLER: ['/dashboard', '/profile', '/exams', '/exam-management', '/timetable', '/attendance', '/marks', '/results', '/reports'],
-  DEPARTMENT_HEAD: ['/dashboard', '/profile', '/students', '/lecturers', '/subjects', '/exams', '/timetable', '/results', '/reports'],
+  DEPARTMENT_HEAD: ['/dashboard', '/profile', '/students', '/lecturers', '/subjects', '/exams', '/timetable', '/marks', '/results', '/reports'],
   INVIGILATOR: ['/dashboard', '/profile', '/my-invigilation', '/timetable', '/attendance'],
 };
 
